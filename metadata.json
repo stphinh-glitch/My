@@ -1,0 +1,6 @@
+{
+  "name": "Vela Browser",
+  "description": "Privacy-focused multi-profile Chromium WebView browser with isolated sessions, tracker blocking, custom User-Agent presets, proxy controls, and privacy diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

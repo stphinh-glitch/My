@@ -1,0 +1,559 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.webkit.WebView
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.BrowserProfileEntity
+import com.example.data.local.HistoryEntryEntity
+import com.example.data.local.VelaDatabase
+import com.example.data.model.AppDestination
+import com.example.data.model.BlockedRequestEntry
+import com.example.data.model.BrowserTab
+import com.example.data.model.DiagnosticStatus
+import com.example.data.model.ExposureDiagnosticItem
+import com.example.data.repository.BrowserRepository
+import com.example.privacy.TrackerBlocklist
+import com.example.privacy.UrlSanitizer
+import com.example.privacy.WebPrivacyEngine
+import java.lang.ref.WeakReference
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = BrowserRepository(VelaDatabase.getInstance(application).browserDao())
+    private val blockIdCounter = AtomicLong(1L)
+
+    private var webViewRef: WeakReference<WebView>? = null
+    private val visitedOriginsByProfile = mutableMapOf<Long, MutableSet<String>>()
+
+    private val fallbackUserAgent: String =
+        "Mozilla/5.0 (Linux; Android ${android.os.Build.VERSION.RELEASE}; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    @Volatile
+    private var _cachedDefaultUa: String? = null
+
+    val defaultUserAgent: String
+        get() = _cachedDefaultUa ?: fallbackUserAgent
+
+    val profiles: StateFlow<List<BrowserProfileEntity>> = repository.profiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeProfileId = MutableStateFlow<Long?>(null)
+    val activeProfileId: StateFlow<Long?> = _activeProfileId.asStateFlow()
+
+    private val _activeDestination = MutableStateFlow(AppDestination.BROWSER)
+    val activeDestination: StateFlow<AppDestination> = _activeDestination.asStateFlow()
+
+    private val _tabsByProfile = MutableStateFlow<Map<Long, List<BrowserTab>>>(emptyMap())
+    val tabsByProfile: StateFlow<Map<Long, List<BrowserTab>>> = _tabsByProfile.asStateFlow()
+
+    private val _activeTabIdByProfile = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val activeTabIdByProfile: StateFlow<Map<Long, String>> = _activeTabIdByProfile.asStateFlow()
+
+    private val _blockedLog = MutableStateFlow<List<BlockedRequestEntry>>(emptyList())
+    val blockedLog: StateFlow<List<BlockedRequestEntry>> = _blockedLog.asStateFlow()
+
+    private val _proxyStatus = MutableStateFlow("Direct connection")
+    val proxyStatus: StateFlow<String> = _proxyStatus.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _isSwitchingProfile = MutableStateFlow(false)
+    val isSwitchingProfile: StateFlow<Boolean> = _isSwitchingProfile.asStateFlow()
+
+    private val _pendingLoadUrl = MutableStateFlow<String?>(null)
+    val pendingLoadUrl: StateFlow<String?> = _pendingLoadUrl.asStateFlow()
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = _activeProfileId
+        .filterNotNull()
+        .flatMapLatest { repository.observeBookmarks(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<HistoryEntryEntity>> = _activeProfileId
+        .filterNotNull()
+        .flatMapLatest { repository.observeHistory(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultProfiles()
+            profiles.collect { list ->
+                if (list.isNotEmpty() && (_activeProfileId.value == null || list.none { it.id == _activeProfileId.value })) {
+                    val first = list.first()
+                    _activeProfileId.value = first.id
+                    ensureTabExists(first.id)
+                    WebPrivacyEngine.applyProxy(first.proxyServer) { status ->
+                        _proxyStatus.value = status
+                    }
+                }
+            }
+        }
+    }
+
+    fun attachWebView(webView: WebView?) {
+        webViewRef = if (webView != null) WeakReference(webView) else null
+        if (webView != null && _cachedDefaultUa == null) {
+            _cachedDefaultUa = runCatching { webView.settings.userAgentString }.getOrNull()
+        }
+    }
+
+    fun currentActiveProfile(): BrowserProfileEntity? {
+        val id = _activeProfileId.value ?: return profiles.value.firstOrNull()
+        return profiles.value.firstOrNull { it.id == id } ?: profiles.value.firstOrNull()
+    }
+
+    fun currentTabFor(profileId: Long?): BrowserTab? {
+        if (profileId == null) return null
+        val list = _tabsByProfile.value[profileId].orEmpty()
+        val selectedId = _activeTabIdByProfile.value[profileId]
+        return list.firstOrNull { it.id == selectedId } ?: list.firstOrNull()
+    }
+
+    fun navigateTo(destination: AppDestination) {
+        _activeDestination.value = destination
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun showNotice(message: String) {
+        _snackbarMessage.value = message
+    }
+
+    fun consumePendingLoadUrl() {
+        _pendingLoadUrl.value = null
+    }
+
+    private fun ensureTabExists(profileId: Long): BrowserTab {
+        val existing = _tabsByProfile.value[profileId]
+        if (!existing.isNullOrEmpty()) {
+            return currentTabFor(profileId) ?: existing.first()
+        }
+        val tab = BrowserTab(
+            id = UUID.randomUUID().toString(),
+            profileId = profileId
+        )
+        _tabsByProfile.update { it + (profileId to listOf(tab)) }
+        _activeTabIdByProfile.update { it + (profileId to tab.id) }
+        return tab
+    }
+
+    fun createNewTab(profileId: Long? = _activeProfileId.value, initialUrl: String = "") {
+        val targetId = profileId ?: return
+        val tab = BrowserTab(
+            id = UUID.randomUUID().toString(),
+            profileId = targetId,
+            url = initialUrl,
+            title = if (initialUrl.isBlank()) "New Tab" else UrlSanitizer.extractHostDisplay(initialUrl)
+        )
+        _tabsByProfile.update { map ->
+            val current = map[targetId].orEmpty()
+            map + (targetId to (current + tab))
+        }
+        _activeTabIdByProfile.update { it + (targetId to tab.id) }
+        if (initialUrl.isNotBlank()) {
+            _pendingLoadUrl.value = initialUrl
+        }
+    }
+
+    fun selectTab(tabId: String) {
+        val profileId = _activeProfileId.value ?: return
+        _activeTabIdByProfile.update { it + (profileId to tabId) }
+        val tab = _tabsByProfile.value[profileId]?.firstOrNull { it.id == tabId }
+        if (tab != null && tab.url.isNotBlank()) {
+            _pendingLoadUrl.value = tab.url
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val profileId = _activeProfileId.value ?: return
+        val current = _tabsByProfile.value[profileId].orEmpty()
+        val updated = current.filterNot { it.id == tabId }
+        if (updated.isEmpty()) {
+            val fresh = BrowserTab(id = UUID.randomUUID().toString(), profileId = profileId)
+            _tabsByProfile.update { it + (profileId to listOf(fresh)) }
+            _activeTabIdByProfile.update { it + (profileId to fresh.id) }
+        } else {
+            _tabsByProfile.update { it + (profileId to updated) }
+            if (_activeTabIdByProfile.value[profileId] == tabId) {
+                val next = updated.last()
+                _activeTabIdByProfile.update { it + (profileId to next.id) }
+                if (next.url.isNotBlank()) _pendingLoadUrl.value = next.url
+            }
+        }
+    }
+
+    fun submitUrlOrQuery(rawInput: String) {
+        val profile = currentActiveProfile() ?: return
+        val resolved = UrlSanitizer.resolveUserInput(rawInput, profile.httpsOnly)
+        if (resolved.isBlank()) {
+            _snackbarMessage.value = "Blocked unsupported URL scheme."
+            return
+        }
+        val tab = ensureTabExists(profile.id)
+        updateTab(profile.id, tab.id) {
+            it.copy(
+                url = resolved,
+                title = UrlSanitizer.extractHostDisplay(resolved),
+                isSecure = resolved.startsWith("https://"),
+                blockedCount = 0,
+                isLoading = true,
+                progress = 10
+            )
+        }
+        _activeDestination.value = AppDestination.BROWSER
+        _pendingLoadUrl.value = resolved
+    }
+
+    fun goHome() {
+        val profile = currentActiveProfile() ?: return
+        val tab = ensureTabExists(profile.id)
+        updateTab(profile.id, tab.id) {
+            it.copy(
+                url = "",
+                title = "New Tab",
+                isLoading = false,
+                progress = 0,
+                canGoBack = false,
+                canGoForward = false,
+                isSecure = true
+            )
+        }
+    }
+
+    fun onPageStarted(url: String, canGoBack: Boolean, canGoForward: Boolean) {
+        val profile = currentActiveProfile() ?: return
+        val tab = ensureTabExists(profile.id)
+        UrlSanitizer.extractOrigin(url)?.let { origin ->
+            visitedOriginsByProfile.getOrPut(profile.id) { mutableSetOf() }.add(origin)
+        }
+        updateTab(profile.id, tab.id) {
+            it.copy(
+                url = url,
+                isLoading = true,
+                isSecure = url.startsWith("https://"),
+                canGoBack = canGoBack,
+                canGoForward = canGoForward,
+                blockedCount = 0
+            )
+        }
+    }
+
+    fun onPageProgress(progress: Int) {
+        val profile = currentActiveProfile() ?: return
+        val tab = ensureTabExists(profile.id)
+        updateTab(profile.id, tab.id) {
+            it.copy(progress = progress, isLoading = progress < 100)
+        }
+    }
+
+    fun onPageFinished(url: String, title: String, canGoBack: Boolean, canGoForward: Boolean) {
+        val profile = currentActiveProfile() ?: return
+        val tab = ensureTabExists(profile.id)
+        val cleanTitle = title.ifBlank { UrlSanitizer.extractHostDisplay(url) }
+        updateTab(profile.id, tab.id) {
+            it.copy(
+                url = url,
+                title = cleanTitle,
+                isLoading = false,
+                progress = 100,
+                isSecure = url.startsWith("https://"),
+                canGoBack = canGoBack,
+                canGoForward = canGoForward
+            )
+        }
+        UrlSanitizer.extractOrigin(url)?.let { origin ->
+            visitedOriginsByProfile.getOrPut(profile.id) { mutableSetOf() }.add(origin)
+            if (!profile.ephemeralSession) {
+                val header = WebPrivacyEngine.captureCookieHeader(origin)
+                if (header.isNotBlank()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        repository.saveCookieSnapshot(profile.id, origin, header)
+                    }
+                }
+            }
+        }
+        if (!profile.ephemeralSession && UrlSanitizer.isSafeWebUrl(url)) {
+            viewModelScope.launch(Dispatchers.IO) {
+                repository.recordHistory(profile.id, cleanTitle, url)
+            }
+        }
+    }
+
+    fun onTrackerBlocked(host: String, category: String, pageUrl: String) {
+        val profile = currentActiveProfile() ?: return
+        val tab = currentTabFor(profile.id)
+        if (tab != null) {
+            updateTab(profile.id, tab.id) { it.copy(blockedCount = it.blockedCount + 1) }
+        }
+        val entry = BlockedRequestEntry(
+            id = blockIdCounter.getAndIncrement(),
+            host = host,
+            category = category,
+            pageUrl = pageUrl
+        )
+        _blockedLog.update { (listOf(entry) + it).take(60) }
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.incrementTrackersBlocked(profile.id, 1)
+        }
+    }
+
+    fun clearBlockedLog() {
+        _blockedLog.value = emptyList()
+    }
+
+    fun switchProfile(targetProfileId: Long, openBrowser: Boolean = true) {
+        val currentId = _activeProfileId.value
+        val target = profiles.value.firstOrNull { it.id == targetProfileId } ?: return
+        if (currentId == targetProfileId) {
+            if (openBrowser) _activeDestination.value = AppDestination.BROWSER
+            return
+        }
+
+        viewModelScope.launch {
+            _isSwitchingProfile.value = true
+            try {
+                // Save outgoing profile's cookies (unless ephemeral)
+                val outgoing = currentId?.let { id -> profiles.value.firstOrNull { it.id == id } }
+                if (outgoing != null) {
+                    if (outgoing.ephemeralSession) {
+                        withContext(Dispatchers.IO) {
+                            repository.clearCookieSnapshots(outgoing.id)
+                            repository.clearHistory(outgoing.id)
+                        }
+                        visitedOriginsByProfile.remove(outgoing.id)
+                    } else {
+                        val origins = visitedOriginsByProfile[outgoing.id].orEmpty().toList()
+                        withContext(Dispatchers.IO) {
+                            origins.forEach { origin ->
+                                val header = WebPrivacyEngine.captureCookieHeader(origin)
+                                if (header.isNotBlank()) {
+                                    repository.saveCookieSnapshot(outgoing.id, origin, header)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Clear active WebView storage & cookies, then restore target profile cookies
+                WebPrivacyEngine.clearAllWebData(webViewRef?.get())
+                val snapshots = withContext(Dispatchers.IO) {
+                    repository.getCookieSnapshots(target.id)
+                }
+                WebPrivacyEngine.restoreCookies(snapshots)
+
+                withContext(Dispatchers.IO) {
+                    repository.touchProfile(target.id)
+                }
+
+                _activeProfileId.value = target.id
+                ensureTabExists(target.id)
+
+                WebPrivacyEngine.applyProxy(target.proxyServer) { status ->
+                    _proxyStatus.value = status
+                }
+                webViewRef?.get()?.let { wv ->
+                    WebPrivacyEngine.applyProfileSettings(wv, target, defaultUserAgent)
+                }
+
+                val targetTab = currentTabFor(target.id)
+                if (targetTab != null && targetTab.url.isNotBlank()) {
+                    _pendingLoadUrl.value = targetTab.url
+                }
+
+                if (openBrowser) _activeDestination.value = AppDestination.BROWSER
+                _snackbarMessage.value = "Switched to ${target.name} (isolated session)"
+            } finally {
+                _isSwitchingProfile.value = false
+            }
+        }
+    }
+
+    fun saveProfile(profile: BrowserProfileEntity, activateImmediately: Boolean = false) {
+        viewModelScope.launch {
+            val savedId = withContext(Dispatchers.IO) {
+                repository.saveProfile(profile.copy(lastUsedAt = System.currentTimeMillis()))
+            }
+            if (activateImmediately || _activeProfileId.value == savedId) {
+                WebPrivacyEngine.applyProxy(profile.proxyServer) { status ->
+                    _proxyStatus.value = status
+                }
+                webViewRef?.get()?.let { wv ->
+                    WebPrivacyEngine.applyProfileSettings(wv, profile.copy(id = savedId), defaultUserAgent)
+                }
+                if (activateImmediately && _activeProfileId.value != savedId) {
+                    switchProfile(savedId, openBrowser = true)
+                } else {
+                    _snackbarMessage.value = "Profile saved"
+                }
+            } else {
+                _snackbarMessage.value = "Created profile \"${profile.name}\""
+            }
+        }
+    }
+
+    fun duplicateProfile(profile: BrowserProfileEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.duplicateProfile(profile) }
+            _snackbarMessage.value = "Duplicated ${profile.name}"
+        }
+    }
+
+    fun deleteProfile(profile: BrowserProfileEntity) {
+        if (profiles.value.size <= 1) {
+            _snackbarMessage.value = "Keep at least one browser profile."
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.deleteProfile(profile) }
+            _tabsByProfile.update { it - profile.id }
+            _activeTabIdByProfile.update { it - profile.id }
+            visitedOriginsByProfile.remove(profile.id)
+            _snackbarMessage.value = "Deleted ${profile.name}"
+        }
+    }
+
+    fun updateActiveProfileSetting(transform: (BrowserProfileEntity) -> BrowserProfileEntity) {
+        val current = currentActiveProfile() ?: return
+        val updated = transform(current)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.saveProfile(updated) }
+            WebPrivacyEngine.applyProxy(updated.proxyServer) { status ->
+                _proxyStatus.value = status
+            }
+            webViewRef?.get()?.let { wv ->
+                WebPrivacyEngine.applyProfileSettings(wv, updated, defaultUserAgent)
+            }
+        }
+    }
+
+    fun toggleBookmarkCurrentPage() {
+        val profile = currentActiveProfile() ?: return
+        val tab = currentTabFor(profile.id) ?: return
+        if (tab.url.isBlank()) return
+        viewModelScope.launch {
+            val added = withContext(Dispatchers.IO) {
+                repository.toggleBookmark(profile.id, tab.title, tab.url)
+            }
+            _snackbarMessage.value = if (added) "Saved to ${profile.name} bookmarks" else "Removed bookmark"
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteBookmark(id) }
+    }
+
+    fun deleteHistoryEntry(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { repository.deleteHistoryEntry(id) }
+    }
+
+    fun wipeActiveProfileSession(includeHistory: Boolean) {
+        val profile = currentActiveProfile() ?: return
+        viewModelScope.launch {
+            WebPrivacyEngine.clearAllWebData(webViewRef?.get())
+            withContext(Dispatchers.IO) {
+                repository.clearCookieSnapshots(profile.id)
+                if (includeHistory) repository.clearHistory(profile.id)
+            }
+            visitedOriginsByProfile.remove(profile.id)
+            _blockedLog.value = emptyList()
+            goHome()
+            _snackbarMessage.value = "Wiped ${profile.name} cookies, cache & storage"
+        }
+    }
+
+    fun buildExposureDiagnostics(
+        profile: BrowserProfileEntity,
+        viewportLabel: String
+    ): List<ExposureDiagnosticItem> {
+        val resolvedUa = WebPrivacyEngine.resolveUserAgent(profile, defaultUserAgent)
+        val locale = Locale.getDefault().toLanguageTag()
+        return listOf(
+            ExposureDiagnosticItem(
+                label = "User-Agent Header",
+                value = resolvedUa,
+                status = if (profile.userAgentPresetId == "android_default") DiagnosticStatus.STANDARD else DiagnosticStatus.PROTECTED,
+                detail = "Sent on every HTTP request and readable via navigator.userAgent.",
+                copyable = true
+            ),
+            ExposureDiagnosticItem(
+                label = "Tracker Filter Engine",
+                value = if (profile.blockTrackers) "Active (${TrackerBlocklist.totalRules} domain rules)" else "Disabled",
+                status = if (profile.blockTrackers) DiagnosticStatus.PROTECTED else DiagnosticStatus.CAUTION,
+                detail = "Intercepts matching analytics, advertising, and social pixel requests."
+            ),
+            ExposureDiagnosticItem(
+                label = "Third-Party Cookies",
+                value = if (profile.blockThirdPartyCookies) "Blocked" else "Allowed",
+                status = if (profile.blockThirdPartyCookies) DiagnosticStatus.PROTECTED else DiagnosticStatus.CAUTION,
+                detail = "Controls cross-site cookie sharing across embedded iframes."
+            ),
+            ExposureDiagnosticItem(
+                label = "Privacy Signals (DNT / GPC)",
+                value = buildString {
+                    append(if (profile.sendDoNotTrack) "DNT: 1" else "DNT: Off")
+                    append(" • ")
+                    append(if (profile.sendGpc) "Sec-GPC: 1" else "GPC: Off")
+                },
+                status = if (profile.sendDoNotTrack || profile.sendGpc) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
+                detail = "Standard HTTP opt-out headers attached to top-level navigations."
+            ),
+            ExposureDiagnosticItem(
+                label = "HTTPS Enforcement",
+                value = if (profile.httpsOnly) "HTTPS-Only Upgrade" else "Mixed HTTP Allowed",
+                status = if (profile.httpsOnly) DiagnosticStatus.PROTECTED else DiagnosticStatus.CAUTION,
+                detail = "Automatically upgrades http:// requests and blocks mixed active content."
+            ),
+            ExposureDiagnosticItem(
+                label = "JavaScript Execution",
+                value = if (profile.javaScriptEnabled) "Enabled" else "Disabled (Strict)",
+                status = if (profile.javaScriptEnabled) DiagnosticStatus.STANDARD else DiagnosticStatus.PROTECTED,
+                detail = "Disabling JavaScript prevents client-side API probing on static pages."
+            ),
+            ExposureDiagnosticItem(
+                label = "System Locale",
+                value = locale,
+                status = DiagnosticStatus.STANDARD,
+                detail = "Device language exposed via Accept-Language and Intl APIs."
+            ),
+            ExposureDiagnosticItem(
+                label = "Viewport Metrics",
+                value = viewportLabel,
+                status = DiagnosticStatus.STANDARD,
+                detail = "Current app window dimensions exposed to responsive layouts."
+            ),
+            ExposureDiagnosticItem(
+                label = "Proxy Override",
+                value = _proxyStatus.value,
+                status = if (_proxyStatus.value.startsWith("Proxy active")) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
+                detail = "Applied via AndroidX WebKit ProxyController when supported."
+            )
+        )
+    }
+
+    private fun updateTab(profileId: Long, tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        _tabsByProfile.update { map ->
+            val current = map[profileId].orEmpty()
+            val updated = current.map { if (it.id == tabId) transform(it) else it }
+            map + (profileId to updated)
+        }
+    }
+}

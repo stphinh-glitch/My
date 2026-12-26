@@ -1,0 +1,71 @@
+<resources>
+    <string name="app_name">Vela Browser</string>
+    <string name="nav_browser">Browser</string>
+    <string name="nav_profiles">Profiles</string>
+    <string name="nav_shield">Shield</string>
+    <string name="nav_vault">Vault</string>
+
+    <string name="hero_badge">CHROMIUM WEBVIEW ENGINE</string>
+    <string name="hero_title">Private by default. Isolated by profile.</string>
+    <string name="hero_subtitle">Switch sessions cleanly with per-profile cookies, tracker blocking, and privacy controls.</string>
+    <string name="search_or_url_hint">Search DuckDuckGo or enter URL</string>
+    <string name="new_tab_title">New Tab</string>
+    <string name="quick_launch_label">Quick Launch</string>
+    <string name="active_profile_label">Active Profile</string>
+    <string name="trackers_blocked_label">Trackers Blocked</string>
+    <string name="shields_active_label">Shields On</string>
+    <string name="profiles_count_label">Profiles</string>
+
+    <string name="profiles_title">Browser Profiles</string>
+    <string name="profiles_subtitle">Each profile keeps its own cookies, history, User-Agent, and shield settings on this device.</string>
+    <string name="new_profile">New Profile</string>
+    <string name="edit_profile">Edit Profile</string>
+    <string name="duplicate_profile">Duplicate</string>
+    <string name="delete_profile">Delete</string>
+    <string name="launch_profile">Open in Browser</string>
+    <string name="active_badge">ACTIVE</string>
+    <string name="ephemeral_badge">EPHEMERAL</string>
+    <string name="search_profiles_hint">Filter profiles...</string>
+    <string name="empty_profiles_title">No matching profiles</string>
+    <string name="empty_profiles_tip">Create a fresh isolated profile or clear your filter.</string>
+
+    <string name="shield_title">Privacy Shield</string>
+    <string name="shield_subtitle">Live protection controls and transparent WebView diagnostics.</string>
+    <string name="diagnostics_title">Exposure Audit</string>
+    <string name="diagnostics_subtitle">Read-only view of what websites can currently inspect.</string>
+    <string name="recent_blocked_title">Blocked Trackers Log</string>
+    <string name="empty_blocked_tip">No tracker requests blocked in this session yet.</string>
+    <string name="scope_notice_title">Engine &amp; Scope Note</string>
+    <string name="scope_notice_body">Vela uses Android\'s built-in Chromium WebView engine for legitimate privacy, profile isolation, and tracker blocking. It does not patch C++ Chromium binaries or inject stealth anti-fraud evasion scripts.</string>
+
+    <string name="vault_title">Vault</string>
+    <string name="vault_subtitle">Bookmarks, history, and one-tap session cleanup for the active profile.</string>
+    <string name="tab_bookmarks">Bookmarks</string>
+    <string name="tab_history">History</string>
+    <string name="wipe_session">Wipe Session</string>
+    <string name="wipe_dialog_title">Wipe profile data?</string>
+    <string name="wipe_dialog_body">This clears cookies, WebStorage, cache, and optionally browsing history for this profile.</string>
+    <string name="empty_bookmarks_title">No bookmarks saved</string>
+    <string name="empty_bookmarks_tip">Tap the bookmark icon inside the browser bar to save sites to this profile.</string>
+    <string name="empty_history_title">History is clean</string>
+    <string name="empty_history_tip">Pages visited under this profile appear here locally on-device.</string>
+
+    <string name="cd_back">Go back</string>
+    <string name="cd_forward">Go forward</string>
+    <string name="cd_reload">Reload page</string>
+    <string name="cd_stop">Stop loading</string>
+    <string name="cd_home">New tab home</string>
+    <string name="cd_tabs">Open tabs</string>
+    <string name="cd_bookmark">Toggle bookmark</string>
+    <string name="cd_shield">Privacy shield status</string>
+    <string name="cd_ssl_secure">Secure HTTPS connection</string>
+    <string name="cd_ssl_insecure">Unencrypted HTTP connection</string>
+    <string name="cd_close_tab">Close tab</string>
+    <string name="cd_new_tab">Create new tab</string>
+    <string name="cd_hero_banner">Layered obsidian privacy shields banner</string>
+    <string name="cd_profile_color">Profile accent color</string>
+    <string name="cd_clear_search">Clear input</string>
+    <string name="cd_more_options">More options</string>
+    <string name="cd_copy_value">Copy value</string>
+    <string name="cd_delete_item">Delete item</string>
+</resources>
