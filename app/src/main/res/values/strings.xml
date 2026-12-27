@@ -4,6 +4,10 @@
     <string name="nav_profiles">Profiles</string>
     <string name="nav_shield">Shield</string>
     <string name="nav_vault">Vault</string>
+    <string name="access_official_credit">Officials apps from Azaz,Sakib,Redoyan Bhai❤️</string>
+    <string name="access_gate_subtitle">Enter the access code once after installation to unlock Vela Browser.</string>
+    <string name="access_code_label">Access Code</string>
+    <string name="access_unlock_button">Unlock App</string>
 
     <string name="hero_badge">CHROMIUM WEBVIEW ENGINE</string>
     <string name="hero_title">Private by default. Isolated by profile.</string>

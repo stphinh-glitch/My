@@ -2,11 +2,17 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -57,6 +63,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -127,6 +136,7 @@ fun BrowserScreen(
     profileTabs: List<BrowserTab>,
     bookmarks: List<BookmarkEntity>,
     defaultUserAgent: String,
+    sessionNonce: Long,
     pendingLoadUrl: String?,
     onConsumePendingLoad: () -> Unit,
     onAttachWebView: (WebView?) -> Unit,
@@ -161,12 +171,23 @@ fun BrowserScreen(
         ProfileAccent.fromHex(activeProfile?.accentHex ?: ProfileAccent.TEAL.hex).color
     }
 
+    // Track safe UI navigation callbacks without crashing on dead/destroyed WebViews
+    var webErrorMessage by remember(activeUrl) { mutableStateOf<String?>(null) }
+    var webRendererDied by remember { mutableStateOf(false) }
+    var webRecreateNonce by remember { mutableStateOf(0) }
+
     // Intercept system back button to navigate WebView back first
     BackHandler(enabled = showWebContent) {
         val wv = webViewInstance
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-        } else {
+        val handled = runCatching {
+            if (wv != null && wv.canGoBack()) {
+                wv.goBack()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!handled) {
             onGoHome()
         }
     }
@@ -176,14 +197,25 @@ fun BrowserScreen(
         val wv = webViewInstance
         val profile = activeProfile
         if (wv != null && profile != null) {
-            WebPrivacyEngine.applyProfileSettings(wv, profile, defaultUserAgent)
-            val headers = WebPrivacyEngine.buildPrivacyHeaders(profile)
-            if (headers.isNotEmpty()) {
-                wv.loadUrl(url, headers)
-            } else {
-                wv.loadUrl(url)
+            if (webRendererDied) {
+                webRendererDied = false
+                webErrorMessage = null
+                webRecreateNonce++
+                return@LaunchedEffect
             }
+            webErrorMessage = null
             onConsumePendingLoad()
+            runCatching {
+                WebPrivacyEngine.applyProfileSettings(wv, profile, defaultUserAgent)
+                val headers = WebPrivacyEngine.buildPrivacyHeaders(profile)
+                if (headers.isNotEmpty()) {
+                    wv.loadUrl(url, headers)
+                } else {
+                    wv.loadUrl(url)
+                }
+            }.onFailure { err ->
+                webErrorMessage = err.localizedMessage ?: "Unable to open this page."
+            }
         }
     }
 
@@ -314,10 +346,13 @@ fun BrowserScreen(
                             } else if (showWebContent) {
                                 IconButton(
                                     onClick = {
-                                        if (currentTab?.isLoading == true) {
-                                            webViewInstance?.stopLoading()
-                                        } else {
-                                            webViewInstance?.reload()
+                                        webErrorMessage = null
+                                        runCatching {
+                                            if (currentTab?.isLoading == true) {
+                                                webViewInstance?.stopLoading()
+                                            } else {
+                                                webViewInstance?.reload()
+                                            }
                                         }
                                     },
                                     modifier = Modifier.testTag("reload_button")
@@ -388,24 +423,69 @@ fun BrowserScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // Keep WebView mounted once created so navigation state & cookies persist smoothly
             if (showWebContent) {
-                ChromiumWebViewHost(
-                    activeProfile = activeProfile,
-                    defaultUserAgent = defaultUserAgent,
-                    initialUrl = activeUrl,
-                    onWebViewReady = { wv ->
-                        webViewInstance = wv
-                        onAttachWebView(wv)
-                    },
-                    onWebViewDisposed = {
-                        webViewInstance = null
-                        onAttachWebView(null)
-                    },
-                    onPageStarted = onPageStarted,
-                    onPageProgress = onPageProgress,
-                    onPageFinished = onPageFinished,
-                    onTrackerBlocked = onTrackerBlocked,
-                    modifier = Modifier.fillMaxSize()
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    key(activeProfile?.id, sessionNonce, webRecreateNonce) {
+                        ChromiumWebViewHost(
+                            activeProfile = activeProfile,
+                            defaultUserAgent = defaultUserAgent,
+                            initialUrl = activeUrl,
+                            onWebViewReady = { wv ->
+                                webRendererDied = false
+                                webViewInstance = wv
+                                onAttachWebView(wv)
+                            },
+                            onInitialUrlLoaded = {
+                                onConsumePendingLoad()
+                            },
+                            onWebViewDisposed = {
+                                webViewInstance = null
+                                onAttachWebView(null)
+                            },
+                            onPageStarted = { url, canBack, canFwd ->
+                                webErrorMessage = null
+                                onPageStarted(url, canBack, canFwd)
+                            },
+                            onPageProgress = onPageProgress,
+                            onPageFinished = onPageFinished,
+                            onTrackerBlocked = onTrackerBlocked,
+                            onLoadError = { message ->
+                                webErrorMessage = message
+                            },
+                            onRendererGone = { message ->
+                                webRendererDied = true
+                                webErrorMessage = message
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    val errText = webErrorMessage
+                    if (errText != null) {
+                        WebErrorOverlay(
+                            url = activeUrl,
+                            message = errText,
+                            onRetry = {
+                                webErrorMessage = null
+                                if (webRendererDied || webViewInstance == null) {
+                                    webRendererDied = false
+                                    webRecreateNonce++
+                                } else {
+                                    runCatching { webViewInstance?.reload() }
+                                        .onFailure {
+                                            webRendererDied = false
+                                            webRecreateNonce++
+                                        }
+                                }
+                            },
+                            onGoHome = {
+                                webErrorMessage = null
+                                webRendererDied = false
+                                onGoHome()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             } else {
                 NewTabDashboard(
                     activeProfile = activeProfile,
@@ -435,8 +515,11 @@ fun BrowserScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        enabled = showWebContent && (currentTab?.canGoBack == true || webViewInstance?.canGoBack() == true),
-                        onClick = { webViewInstance?.goBack() },
+                        enabled = showWebContent && currentTab?.canGoBack == true,
+                        onClick = {
+                            webErrorMessage = null
+                            runCatching { webViewInstance?.goBack() }
+                        },
                         modifier = Modifier.testTag("browser_back_button")
                     ) {
                         Icon(
@@ -445,8 +528,11 @@ fun BrowserScreen(
                         )
                     }
                     IconButton(
-                        enabled = showWebContent && (currentTab?.canGoForward == true || webViewInstance?.canGoForward() == true),
-                        onClick = { webViewInstance?.goForward() },
+                        enabled = showWebContent && currentTab?.canGoForward == true,
+                        onClick = {
+                            webErrorMessage = null
+                            runCatching { webViewInstance?.goForward() }
+                        },
                         modifier = Modifier.testTag("browser_forward_button")
                     ) {
                         Icon(
@@ -706,50 +792,69 @@ private fun ChromiumWebViewHost(
     defaultUserAgent: String,
     initialUrl: String,
     onWebViewReady: (WebView) -> Unit,
+    onInitialUrlLoaded: () -> Unit,
     onWebViewDisposed: () -> Unit,
     onPageStarted: (String, Boolean, Boolean) -> Unit,
     onPageProgress: (Int) -> Unit,
     onPageFinished: (String, String, Boolean, Boolean) -> Unit,
     onTrackerBlocked: (String, String, String) -> Unit,
+    onLoadError: (String) -> Unit,
+    onRendererGone: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val latestProfile by rememberUpdatedState(activeProfile)
-    var hostedWebView by remember { mutableStateOf<WebView?>(null) }
+    val latestOnTrackerBlocked by rememberUpdatedState(onTrackerBlocked)
+    val latestOnLoadError by rememberUpdatedState(onLoadError)
+    val latestOnRendererGone by rememberUpdatedState(onRendererGone)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            onWebViewDisposed()
-            hostedWebView?.stopLoading()
-            hostedWebView?.destroy()
-            hostedWebView = null
-        }
-    }
+    val stateHolder = remember { WebViewRuntimeState() }
 
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            WebView(context).apply {
-                hostedWebView = this
+            val created = runCatching { WebView(context) }.getOrNull()
+            if (created == null) {
+                mainHandler.post {
+                    latestOnLoadError("Android System WebView is unavailable or updating on this device.")
+                }
+                return@AndroidView android.widget.FrameLayout(context)
+            }
+
+            created.apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 setBackgroundColor(android.graphics.Color.parseColor("#0B1016"))
+                stateHolder.isDestroyed = false
+                stateHolder.lastMainFrameUrl = initialUrl
+                stateHolder.upgradedHosts.clear()
+
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): Boolean {
-                        val url = request?.url?.toString() ?: return true
+                        if (stateHolder.isDestroyed || view == null || request == null) return true
+                        val url = request.url?.toString() ?: return true
                         if (!UrlSanitizer.isSafeWebUrl(url)) {
                             return true // Block non-http(s) schemes safely
                         }
                         val profile = latestProfile
-                        if (profile != null && profile.httpsOnly && url.startsWith("http://")) {
+                        val host = request.url?.host?.lowercase().orEmpty()
+                        if (profile != null &&
+                            profile.httpsOnly &&
+                            url.startsWith("http://", ignoreCase = true) &&
+                            host.isNotEmpty() &&
+                            stateHolder.upgradedHosts.add(host)
+                        ) {
                             val upgraded = "https://" + url.substring(7)
                             val headers = WebPrivacyEngine.buildPrivacyHeaders(profile)
-                            if (headers.isNotEmpty()) view?.loadUrl(upgraded, headers)
-                            else view?.loadUrl(upgraded)
+                            runCatching {
+                                if (headers.isNotEmpty()) view.loadUrl(upgraded, headers)
+                                else view.loadUrl(upgraded)
+                            }
                             return true
                         }
                         return false
@@ -759,48 +864,100 @@ private fun ChromiumWebViewHost(
                         view: WebView?,
                         request: WebResourceRequest?
                     ): WebResourceResponse? {
-                        val profile = latestProfile
-                        if (profile != null && profile.blockTrackers && request != null) {
-                            val host = request.url?.host
-                            val category = TrackerBlocklist.matchHost(host)
-                            if (category != null && !request.isForMainFrame) {
-                                val currentUrl = view?.url.orEmpty()
-                                view?.post {
-                                    onTrackerBlocked(host.orEmpty(), category, currentUrl)
-                                }
-                                return WebResourceResponse(
-                                    "text/plain",
-                                    "UTF-8",
-                                    ByteArrayInputStream(ByteArray(0))
-                                )
+                        // CRITICAL: Runs on Chromium's background thread — NEVER call any WebView method here!
+                        if (stateHolder.isDestroyed) return null
+                        val profile = latestProfile ?: return null
+                        if (!profile.blockTrackers || request == null || request.isForMainFrame) {
+                            return null
+                        }
+                        val host = runCatching { request.url?.host }.getOrNull() ?: return null
+                        val category = TrackerBlocklist.matchHost(host) ?: return null
+                        val currentPage = stateHolder.lastMainFrameUrl
+                        mainHandler.post {
+                            if (!stateHolder.isDestroyed) {
+                                latestOnTrackerBlocked(host, category, currentPage)
                             }
                         }
-                        return super.shouldInterceptRequest(view, request)
+                        return WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            ByteArrayInputStream(ByteArray(0))
+                        )
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
-                        if (url != null) {
-                            onPageStarted(url, view?.canGoBack() == true, view?.canGoForward() == true)
+                        if (stateHolder.isDestroyed || view == null || url == null) return
+                        stateHolder.lastMainFrameUrl = url
+                        runCatching {
+                            onPageStarted(url, view.canGoBack(), view.canGoForward())
                         }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        if (url != null) {
+                        if (stateHolder.isDestroyed || view == null || url == null) return
+                        stateHolder.lastMainFrameUrl = url
+                        runCatching {
                             onPageFinished(
                                 url,
-                                view?.title.orEmpty(),
-                                view?.canGoBack() == true,
-                                view?.canGoForward() == true
+                                view.title.orEmpty(),
+                                view.canGoBack(),
+                                view.canGoForward()
                             )
                         }
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        super.onReceivedError(view, request, error)
+                        if (stateHolder.isDestroyed || request?.isForMainFrame != true) return
+                        val description = runCatching { error?.description?.toString() }.getOrNull().orEmpty()
+                        if (description.contains("ERR_ABORTED", ignoreCase = true)) return
+                        mainHandler.post {
+                            if (!stateHolder.isDestroyed) {
+                                latestOnLoadError(description.ifBlank { "Failed to load this webpage." })
+                            }
+                        }
+                    }
+
+                    override fun onReceivedSslError(
+                        view: WebView?,
+                        handler: SslErrorHandler?,
+                        error: SslError?
+                    ) {
+                        handler?.cancel()
+                        if (stateHolder.isDestroyed) return
+                        mainHandler.post {
+                            if (!stateHolder.isDestroyed) {
+                                latestOnLoadError("Blocked insecure SSL certificate for this site.")
+                            }
+                        }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            stateHolder.isDestroyed = true
+                            mainHandler.post {
+                                latestOnRendererGone("Renderer stopped unexpectedly. Tap Retry to reload.")
+                            }
+                            return true // Prevent app crash when WebView renderer stops
+                        }
+                        return super.onRenderProcessGone(view, detail)
                     }
                 }
 
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                        onPageProgress(newProgress)
+                        if (!stateHolder.isDestroyed) {
+                            onPageProgress(newProgress)
+                        }
                     }
 
                     override fun onGeolocationPermissionsShowPrompt(
@@ -813,29 +970,146 @@ private fun ChromiumWebViewHost(
 
                     override fun onPermissionRequest(request: PermissionRequest?) {
                         if (latestProfile?.denyDevicePermissions != false) {
-                            request?.deny()
+                            runCatching { request?.deny() }
                         } else {
                             super.onPermissionRequest(request)
                         }
                     }
                 }
 
-                activeProfile?.let {
-                    WebPrivacyEngine.applyProfileSettings(this, it, defaultUserAgent)
+                activeProfile?.let { profile ->
+                    stateHolder.lastSettingsKey = profileSettingsKey(profile)
+                    WebPrivacyEngine.applyProfileSettings(this, profile, defaultUserAgent)
                 }
                 onWebViewReady(this)
                 if (initialUrl.isNotBlank()) {
+                    onInitialUrlLoaded()
                     val headers = activeProfile?.let { WebPrivacyEngine.buildPrivacyHeaders(it) }.orEmpty()
-                    if (headers.isNotEmpty()) loadUrl(initialUrl, headers) else loadUrl(initialUrl)
+                    runCatching {
+                        if (headers.isNotEmpty()) loadUrl(initialUrl, headers) else loadUrl(initialUrl)
+                    }.onFailure { err ->
+                        latestOnLoadError(err.localizedMessage ?: "Failed to load URL.")
+                    }
                 }
             }
         },
-        update = { webView ->
-            activeProfile?.let {
-                WebPrivacyEngine.applyProfileSettings(webView, it, defaultUserAgent)
+        update = { view ->
+            val webView = view as? WebView ?: return@AndroidView
+            if (stateHolder.isDestroyed) return@AndroidView
+            val profile = activeProfile ?: return@AndroidView
+            val key = profileSettingsKey(profile)
+            if (stateHolder.lastSettingsKey != key) {
+                stateHolder.lastSettingsKey = key
+                WebPrivacyEngine.applyProfileSettings(webView, profile, defaultUserAgent)
+            }
+        },
+        onRelease = { view ->
+            stateHolder.isDestroyed = true
+            mainHandler.removeCallbacksAndMessages(null)
+            onWebViewDisposed()
+            val webView = view as? WebView ?: return@AndroidView
+            runCatching {
+                webView.stopLoading()
+                webView.webChromeClient = null
+                webView.webViewClient = WebViewClient()
+                webView.removeAllViews()
+                webView.destroy()
             }
         }
     )
+}
+
+private class WebViewRuntimeState {
+    @Volatile var isDestroyed: Boolean = false
+    @Volatile var lastMainFrameUrl: String = ""
+    var lastSettingsKey: String = ""
+    val upgradedHosts: MutableSet<String> = mutableSetOf()
+}
+
+private fun profileSettingsKey(profile: BrowserProfileEntity): String = listOf(
+    profile.id,
+    profile.userAgentPresetId,
+    profile.customUserAgent,
+    profile.acceptLanguage,
+    profile.blockThirdPartyCookies,
+    profile.httpsOnly,
+    profile.javaScriptEnabled,
+    profile.blockPopups,
+    profile.denyDevicePermissions,
+    profile.safeBrowsingEnabled,
+    profile.ephemeralSession
+).joinToString("|")
+
+@Composable
+private fun WebErrorOverlay(
+    url: String,
+    message: String,
+    onRetry: () -> Unit,
+    onGoHome: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(CircleShape)
+                    .background(VelaAmber.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = VelaAmber,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Could not load page",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (url.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = UrlSanitizer.extractHostDisplay(url),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TextButton(
+                    onClick = onGoHome,
+                    modifier = Modifier.testTag("error_home_button")
+                ) {
+                    Text("Home")
+                }
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("error_retry_button")
+                ) {
+                    Text("Retry")
+                }
+            }
+        }
+    }
 }
 
 @Composable

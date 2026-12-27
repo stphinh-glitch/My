@@ -75,6 +75,7 @@ fun ProfileEditorSheet(
         mutableStateOf(existingProfile?.userAgentPresetId ?: UserAgentPreset.ANDROID_DEFAULT.id)
     }
     var customUa by remember(existingProfile) { mutableStateOf(existingProfile?.customUserAgent.orEmpty()) }
+    var acceptLanguage by remember(existingProfile) { mutableStateOf(existingProfile?.acceptLanguage.orEmpty()) }
     var homepage by remember(existingProfile) {
         mutableStateOf(existingProfile?.homepageUrl ?: "https://duckduckgo.com")
     }
@@ -214,7 +215,8 @@ fun ProfileEditorSheet(
                     OutlinedTextField(
                         value = customUa,
                         onValueChange = { customUa = it },
-                        label = { Text("Custom User-Agent String") },
+                        label = { Text("Manual User-Agent String") },
+                        placeholder = { Text("Mozilla/5.0 (...) Chrome/131.0.0.0 Safari/537.36") },
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily
                         ),
@@ -223,6 +225,58 @@ fun ProfileEditorSheet(
                             .testTag("custom_ua_input")
                     )
                 }
+            }
+
+            // Accept-Language Header Preference
+            val languagePresets = remember {
+                listOf(
+                    "System" to "",
+                    "en-US" to "en-US,en;q=0.9",
+                    "en-GB" to "en-GB,en;q=0.9",
+                    "bn-BD" to "bn-BD,bn;q=0.9,en;q=0.8",
+                    "de-DE" to "de-DE,de;q=0.9,en;q=0.8",
+                    "fr-FR" to "fr-FR,fr;q=0.9,en;q=0.8",
+                    "es-ES" to "es-ES,es;q=0.9,en;q=0.8",
+                    "ja-JP" to "ja-JP,ja;q=0.9,en;q=0.8"
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Accept-Language HTTP Header",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    languagePresets.forEach { (label, value) ->
+                        FilterChip(
+                            selected = acceptLanguage == value,
+                            onClick = { acceptLanguage = value },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("lang_preset_${label.lowercase()}")
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = acceptLanguage,
+                    onValueChange = { acceptLanguage = it },
+                    label = { Text("Custom Accept-Language (Optional)") },
+                    placeholder = { Text("e.g., en-US,en;q=0.9") },
+                    supportingText = {
+                        Text("Sent on top-level requests. OS timezone stays controlled by Android system settings.")
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = com.example.ui.theme.JetBrainsMonoFontFamily
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("accept_language_input")
+                )
             }
 
             OutlinedTextField(
@@ -300,6 +354,7 @@ fun ProfileEditorSheet(
                             accentHex = accentHex,
                             userAgentPresetId = uaPresetId,
                             customUserAgent = customUa.trim(),
+                            acceptLanguage = acceptLanguage.trim(),
                             homepageUrl = homepage.trim().ifBlank { "https://duckduckgo.com" },
                             proxyServer = proxyServer.trim(),
                             blockTrackers = blockTrackers,

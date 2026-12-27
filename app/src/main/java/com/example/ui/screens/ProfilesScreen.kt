@@ -57,6 +57,7 @@ import com.example.R
 import com.example.data.local.BrowserProfileEntity
 import com.example.data.model.ProfileAccent
 import com.example.data.model.UserAgentPreset
+import com.example.ui.components.BulkCreateProfilesSheet
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.ProfileEditorSheet
 import com.example.ui.components.ProfileMonogramBadge
@@ -72,10 +73,12 @@ fun ProfilesScreen(
     onSwitchProfile: (Long) -> Unit,
     onSaveProfile: (BrowserProfileEntity, Boolean) -> Unit,
     onDuplicateProfile: (BrowserProfileEntity) -> Unit,
-    onDeleteProfile: (BrowserProfileEntity) -> Unit
+    onDeleteProfile: (BrowserProfileEntity) -> Unit,
+    onBulkCreateProfiles: (String, Int, String, String, String, Boolean) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var editorOpen by remember { mutableStateOf(false) }
+    var bulkOpen by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<BrowserProfileEntity?>(null) }
 
     val filtered = remember(profiles, query) {
@@ -112,17 +115,32 @@ fun ProfilesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = stringResource(R.string.profiles_title),
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = stringResource(R.string.profiles_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.profiles_title),
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = stringResource(R.string.profiles_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { bulkOpen = true },
+                        modifier = Modifier.testTag("bulk_create_button")
+                    ) {
+                        Text("Bulk +")
+                    }
                 }
             }
 
@@ -182,6 +200,16 @@ fun ProfilesScreen(
             onSave = { profile, activate ->
                 editorOpen = false
                 onSaveProfile(profile, activate)
+            }
+        )
+    }
+
+    if (bulkOpen) {
+        BulkCreateProfilesSheet(
+            onDismiss = { bulkOpen = false },
+            onCreateBatch = { prefix, count, uaId, lang, proxy, ephemeral ->
+                bulkOpen = false
+                onBulkCreateProfiles(prefix, count, uaId, lang, proxy, ephemeral)
             }
         )
     }

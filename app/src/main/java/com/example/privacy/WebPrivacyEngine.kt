@@ -6,6 +6,7 @@ import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
+import android.webkit.WebViewDatabase
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
@@ -38,51 +39,59 @@ object WebPrivacyEngine {
         if (profile.sendGpc) {
             headers["Sec-GPC"] = "1"
         }
+        val lang = profile.acceptLanguage.trim()
+        if (lang.isNotEmpty()) {
+            headers["Accept-Language"] = lang
+        }
         return headers
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun applyProfileSettings(webView: WebView, profile: BrowserProfileEntity, defaultUa: String) {
-        val settings = webView.settings
-
-        // Hardened WebView defaults: disallow local file & content access
-        settings.allowFileAccess = false
-        settings.allowContentAccess = false
-        @Suppress("DEPRECATION")
-        settings.allowFileAccessFromFileURLs = false
-        @Suppress("DEPRECATION")
-        settings.allowUniversalAccessFromFileURLs = false
-        settings.setGeolocationEnabled(!profile.denyDevicePermissions)
-
-        settings.javaScriptEnabled = profile.javaScriptEnabled
-        settings.domStorageEnabled = true
-        settings.javaScriptCanOpenWindowsAutomatically = !profile.blockPopups
-        settings.setSupportMultipleWindows(false)
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = true
-        settings.builtInZoomControls = true
-        settings.displayZoomControls = false
-        settings.cacheMode = if (profile.ephemeralSession) {
-            WebSettings.LOAD_NO_CACHE
-        } else {
-            WebSettings.LOAD_DEFAULT
-        }
-        settings.mixedContentMode = if (profile.httpsOnly) {
-            WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        } else {
-            WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { settings.safeBrowsingEnabled = profile.safeBrowsingEnabled }
-        }
-
-        val resolvedUa = resolveUserAgent(profile, defaultUa)
-        settings.userAgentString = resolvedUa
-
         runCatching {
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(webView, !profile.blockThirdPartyCookies)
+            val settings = webView.settings
+
+            // Hardened WebView defaults: disallow local file & content access
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            @Suppress("DEPRECATION")
+            settings.allowFileAccessFromFileURLs = false
+            @Suppress("DEPRECATION")
+            settings.allowUniversalAccessFromFileURLs = false
+            settings.setGeolocationEnabled(!profile.denyDevicePermissions)
+
+            settings.javaScriptEnabled = profile.javaScriptEnabled
+            settings.domStorageEnabled = true
+            settings.javaScriptCanOpenWindowsAutomatically = !profile.blockPopups
+            settings.setSupportMultipleWindows(false)
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.cacheMode = if (profile.ephemeralSession) {
+                WebSettings.LOAD_NO_CACHE
+            } else {
+                WebSettings.LOAD_DEFAULT
+            }
+            settings.mixedContentMode = if (profile.httpsOnly) {
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            } else {
+                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { settings.safeBrowsingEnabled = profile.safeBrowsingEnabled }
+            }
+
+            val resolvedUa = resolveUserAgent(profile, defaultUa)
+            if (settings.userAgentString != resolvedUa) {
+                settings.userAgentString = resolvedUa
+            }
+
+            runCatching {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(webView, !profile.blockThirdPartyCookies)
+            }
         }
     }
 
@@ -134,11 +143,18 @@ object WebPrivacyEngine {
     }
 
     suspend fun clearAllWebData(webView: WebView?) {
+        val appContext = webView?.context?.applicationContext
         webView?.post {
             runCatching {
                 webView.clearCache(true)
                 webView.clearFormData()
                 webView.clearHistory()
+                webView.clearSslPreferences()
+            }
+        }
+        if (appContext != null) {
+            runCatching {
+                WebViewDatabase.getInstance(appContext).clearHttpAuthUsernamePassword()
             }
         }
         runCatching { WebStorage.getInstance().deleteAllData() }
@@ -163,13 +179,15 @@ object WebPrivacyEngine {
 
     suspend fun restoreCookies(snapshots: List<ProfileCookieEntity>) {
         if (snapshots.isEmpty()) return
-        val cookieManager = CookieManager.getInstance()
-        snapshots.forEach { snapshot ->
-            val parts = snapshot.cookieHeader.split(';').map { it.trim() }.filter { it.isNotEmpty() }
-            parts.forEach { cookiePair ->
-                cookieManager.setCookie(snapshot.origin, cookiePair)
+        runCatching {
+            val cookieManager = CookieManager.getInstance()
+            snapshots.forEach { snapshot ->
+                val parts = snapshot.cookieHeader.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+                parts.forEach { cookiePair ->
+                    cookieManager.setCookie(snapshot.origin, cookiePair)
+                }
             }
+            cookieManager.flush()
         }
-        cookieManager.flush()
     }
 }

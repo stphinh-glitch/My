@@ -1,6 +1,7 @@
 package com.example
 
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -42,7 +43,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -51,6 +54,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppDestination
+import com.example.ui.screens.AccessGateScreen
+import com.example.ui.screens.AccessGateStore
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.ShieldScreen
@@ -69,7 +74,21 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             VelaBrowserTheme(darkTheme = true) {
-                VelaBrowserApp(viewModel = viewModel)
+                var isUnlocked by remember { mutableStateOf(AccessGateStore.isUnlocked(this)) }
+                if (isUnlocked) {
+                    VelaBrowserApp(viewModel = viewModel)
+                } else {
+                    AccessGateScreen(
+                        onUnlocked = {
+                            AccessGateStore.markUnlocked(this)
+                            isUnlocked = true
+                        },
+                        onDeniedExit = {
+                            Toast.makeText(this, "Invalid access code", Toast.LENGTH_SHORT).show()
+                            finishAffinity()
+                        }
+                    )
+                }
             }
         }
     }
@@ -96,6 +115,8 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val isSwitchingProfile by viewModel.isSwitchingProfile.collectAsStateWithLifecycle()
     val pendingLoadUrl by viewModel.pendingLoadUrl.collectAsStateWithLifecycle()
+    val sessionNonce by viewModel.sessionNonce.collectAsStateWithLifecycle()
+    val connectionCheckState by viewModel.connectionCheckState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -238,6 +259,7 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
                             profileTabs = profileTabs,
                             bookmarks = bookmarks,
                             defaultUserAgent = viewModel.defaultUserAgent,
+                            sessionNonce = sessionNonce,
                             pendingLoadUrl = pendingLoadUrl,
                             onConsumePendingLoad = viewModel::consumePendingLoadUrl,
                             onAttachWebView = viewModel::attachWebView,
@@ -261,14 +283,18 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
                             onSwitchProfile = { viewModel.switchProfile(it, openBrowser = true) },
                             onSaveProfile = viewModel::saveProfile,
                             onDuplicateProfile = viewModel::duplicateProfile,
-                            onDeleteProfile = viewModel::deleteProfile
+                            onDeleteProfile = viewModel::deleteProfile,
+                            onBulkCreateProfiles = viewModel::bulkCreateProfiles
                         )
 
                         AppDestination.SHIELD -> ShieldScreen(
                             activeProfile = activeProfile,
                             blockedLog = blockedLog,
+                            connectionCheckState = connectionCheckState,
                             buildDiagnostics = viewModel::buildExposureDiagnostics,
                             onUpdateProfile = viewModel::updateActiveProfileSetting,
+                            onCheckConnection = viewModel::checkConnectionInfo,
+                            onApplySuggestedLanguage = viewModel::applySuggestedLanguage,
                             onClearBlockedLog = viewModel::clearBlockedLog,
                             onCopiedNotice = viewModel::showNotice
                         )

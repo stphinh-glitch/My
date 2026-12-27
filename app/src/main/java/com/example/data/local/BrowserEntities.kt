@@ -13,6 +13,7 @@ data class BrowserProfileEntity(
     val accentHex: Long = 0xFF2DD4BF,
     val userAgentPresetId: String = "android_default",
     val customUserAgent: String = "",
+    val acceptLanguage: String = "",
     val homepageUrl: String = "https://duckduckgo.com",
     val blockTrackers: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,

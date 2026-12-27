@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +37,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +55,12 @@ import com.example.data.model.ExposureDiagnosticItem
 import com.example.data.model.ProfileAccent
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.ScopeNoticeCard
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import com.example.privacy.ConnectionCheckState
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VelaAmber
@@ -63,12 +72,21 @@ import com.example.ui.theme.VelaTeal
 fun ShieldScreen(
     activeProfile: BrowserProfileEntity?,
     blockedLog: List<BlockedRequestEntry>,
+    connectionCheckState: ConnectionCheckState,
     buildDiagnostics: (BrowserProfileEntity, String) -> List<ExposureDiagnosticItem>,
     onUpdateProfile: ((BrowserProfileEntity) -> BrowserProfileEntity) -> Unit,
+    onCheckConnection: () -> Unit,
+    onApplySuggestedLanguage: (String) -> Unit,
     onClearBlockedLog: () -> Unit,
     onCopiedNotice: (String) -> Unit
 ) {
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        if (connectionCheckState is ConnectionCheckState.Idle) {
+            onCheckConnection()
+        }
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val viewportLabel = "${maxWidth.value.toInt()}×${maxHeight.value.toInt()} dp"
@@ -140,6 +158,15 @@ fun ShieldScreen(
                             }
                         }
                     }
+                }
+
+                // Read-Only IP & Timezone Diagnostic Check
+                item {
+                    ConnectionTimezoneCard(
+                        state = connectionCheckState,
+                        onCheck = onCheckConnection,
+                        onApplyLanguage = onApplySuggestedLanguage
+                    )
                 }
 
                 // Interactive Protection Controls
@@ -403,5 +430,167 @@ private fun ShieldSwitchRow(
             onCheckedChange = onCheckedChange,
             modifier = Modifier.testTag(testTag)
         )
+    }
+}
+
+@Composable
+private fun ConnectionTimezoneCard(
+    state: ConnectionCheckState,
+    onCheck: () -> Unit,
+    onApplyLanguage: (String) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "IP & Timezone Check",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                OutlinedButton(
+                    enabled = state !is ConnectionCheckState.Loading,
+                    onClick = onCheck,
+                    modifier = Modifier.testTag("check_connection_button")
+                ) {
+                    if (state is ConnectionCheckState.Loading) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                    }
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text(if (state is ConnectionCheckState.Idle) "Check" else "Refresh")
+                }
+            }
+
+            when (state) {
+                ConnectionCheckState.Idle -> {
+                    Text(
+                        text = "Tap Check to compare your current public IP region/timezone against your Android OS timezone (read-only lookup via ipwho.is).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                ConnectionCheckState.Loading -> {
+                    Text(
+                        text = "Checking current IP and region timezone...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                is ConnectionCheckState.Error -> {
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VelaAmber
+                    )
+                }
+                is ConnectionCheckState.Success -> {
+                    val info = state.info
+                    val tzColor = if (info.timezoneMatchesDevice) VelaTeal else VelaAmber
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = info.ip,
+                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    info.city.takeIf { it.isNotBlank() },
+                                    info.country
+                                ).joinToString(", ") + " • ${info.isp}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        StatusPill(
+                            text = if (info.timezoneMatchesDevice) "TZ MATCH" else "TZ DIFF",
+                            color = tzColor
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "IP Timezone: ${info.ipTimezone}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = tzColor
+                            )
+                            Text(
+                                text = "Android OS Timezone: ${info.deviceTimezone}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Note: Normal Android apps cannot modify OS timezone or spoof WebView JS Intl timezone automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onApplyLanguage(info.suggestedAcceptLanguage) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("apply_region_language_button")
+                    ) {
+                        Text("Apply Region Header: ${info.suggestedAcceptLanguage}")
+                    }
+                    if (!info.timezoneMatchesDevice) {
+                        val settingsContext = LocalContext.current
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    settingsContext.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_timezone_settings_button")
+                        ) {
+                            Text("Open Android Date & Time Settings")
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -14,6 +14,8 @@ import com.example.data.model.BrowserTab
 import com.example.data.model.DiagnosticStatus
 import com.example.data.model.ExposureDiagnosticItem
 import com.example.data.repository.BrowserRepository
+import com.example.privacy.ConnectionCheckState
+import com.example.privacy.NetworkDiagnostics
 import com.example.privacy.TrackerBlocklist
 import com.example.privacy.UrlSanitizer
 import com.example.privacy.WebPrivacyEngine
@@ -80,6 +82,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingLoadUrl = MutableStateFlow<String?>(null)
     val pendingLoadUrl: StateFlow<String?> = _pendingLoadUrl.asStateFlow()
+
+    private val _sessionNonce = MutableStateFlow(0L)
+    val sessionNonce: StateFlow<Long> = _sessionNonce.asStateFlow()
+
+    private val _connectionCheckState = MutableStateFlow<ConnectionCheckState>(ConnectionCheckState.Idle)
+    val connectionCheckState: StateFlow<ConnectionCheckState> = _connectionCheckState.asStateFlow()
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = _activeProfileId
         .filterNotNull()
@@ -365,13 +373,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 _activeProfileId.value = target.id
+                _sessionNonce.update { it + 1L }
                 ensureTabExists(target.id)
 
                 WebPrivacyEngine.applyProxy(target.proxyServer) { status ->
                     _proxyStatus.value = status
-                }
-                webViewRef?.get()?.let { wv ->
-                    WebPrivacyEngine.applyProfileSettings(wv, target, defaultUserAgent)
                 }
 
                 val targetTab = currentTabFor(target.id)
@@ -415,6 +421,46 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             withContext(Dispatchers.IO) { repository.duplicateProfile(profile) }
             _snackbarMessage.value = "Duplicated ${profile.name}"
         }
+    }
+
+    fun bulkCreateProfiles(
+        prefix: String,
+        count: Int,
+        userAgentPresetId: String,
+        acceptLanguage: String,
+        proxyServer: String,
+        ephemeralSession: Boolean
+    ) {
+        viewModelScope.launch {
+            val created = withContext(Dispatchers.IO) {
+                repository.createBulkProfiles(
+                    prefix = prefix,
+                    count = count,
+                    userAgentPresetId = userAgentPresetId,
+                    acceptLanguage = acceptLanguage,
+                    proxyServer = proxyServer,
+                    ephemeralSession = ephemeralSession
+                )
+            }
+            _snackbarMessage.value = "Created $created isolated profiles"
+        }
+    }
+
+    fun checkConnectionInfo() {
+        viewModelScope.launch {
+            _connectionCheckState.value = ConnectionCheckState.Loading
+            val result = NetworkDiagnostics.fetchConnectionInfo()
+            _connectionCheckState.value = result.fold(
+                onSuccess = { ConnectionCheckState.Success(it) },
+                onFailure = { ConnectionCheckState.Error(it.localizedMessage ?: "Connection check failed") }
+            )
+        }
+    }
+
+    fun applySuggestedLanguage(acceptLanguage: String) {
+        if (acceptLanguage.isBlank()) return
+        updateActiveProfileSetting { it.copy(acceptLanguage = acceptLanguage) }
+        _snackbarMessage.value = "Updated Accept-Language header to $acceptLanguage"
     }
 
     fun deleteProfile(profile: BrowserProfileEntity) {
@@ -475,6 +521,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             visitedOriginsByProfile.remove(profile.id)
             _blockedLog.value = emptyList()
+            _sessionNonce.update { it + 1L }
             goHome()
             _snackbarMessage.value = "Wiped ${profile.name} cookies, cache & storage"
         }
@@ -529,10 +576,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 detail = "Disabling JavaScript prevents client-side API probing on static pages."
             ),
             ExposureDiagnosticItem(
-                label = "System Locale",
-                value = locale,
+                label = "Accept-Language Header",
+                value = profile.acceptLanguage.trim().ifBlank { "System default ($locale)" },
+                status = if (profile.acceptLanguage.isNotBlank()) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
+                detail = "Sent on top-level HTTP requests. JS Intl locale follows Android OS settings.",
+                copyable = true
+            ),
+            ExposureDiagnosticItem(
+                label = "Device Timezone (OS)",
+                value = java.util.TimeZone.getDefault().id,
                 status = DiagnosticStatus.STANDARD,
-                detail = "Device language exposed via Accept-Language and Intl APIs."
+                detail = "Android WebView exposes OS timezone to JS; change device timezone or use a dedicated environment if needed."
+            ),
+            ExposureDiagnosticItem(
+                label = "WebRTC Media Permissions",
+                value = if (profile.denyDevicePermissions) "Camera/Mic/Geo Blocked" else "Prompt Allowed",
+                status = if (profile.denyDevicePermissions) DiagnosticStatus.PROTECTED else DiagnosticStatus.CAUTION,
+                detail = "Blocks capture-permission device enumeration. Full WebRTC UDP IP isolation requires a system VPN."
             ),
             ExposureDiagnosticItem(
                 label = "Viewport Metrics",

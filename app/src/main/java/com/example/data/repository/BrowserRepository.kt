@@ -94,6 +94,44 @@ class BrowserRepository(private val dao: BrowserDao) {
         return dao.insertProfile(copy)
     }
 
+    suspend fun createBulkProfiles(
+        prefix: String,
+        count: Int,
+        userAgentPresetId: String,
+        acceptLanguage: String,
+        proxyServer: String,
+        ephemeralSession: Boolean
+    ): Int {
+        val safeCount = count.coerceIn(2, 20)
+        val cleanPrefix = prefix.trim().ifBlank { "Session" }
+        val accentHexes = listOf(0xFF2DD4BF, 0xFF38BDF8, 0xFF34D399, 0xFFF59E0B, 0xFFA78BFA, 0xFFFB7185)
+        val baseTime = System.currentTimeMillis()
+        val existingCount = dao.getProfileCount()
+        for (i in 1..safeCount) {
+            val number = existingCount + i
+            dao.insertProfile(
+                BrowserProfileEntity(
+                    name = "$cleanPrefix $number",
+                    notes = "Isolated profile created in bulk batch.",
+                    accentHex = accentHexes[(number - 1) % accentHexes.size],
+                    userAgentPresetId = userAgentPresetId,
+                    acceptLanguage = acceptLanguage.trim(),
+                    proxyServer = proxyServer.trim(),
+                    ephemeralSession = ephemeralSession,
+                    blockTrackers = true,
+                    blockThirdPartyCookies = true,
+                    httpsOnly = true,
+                    sendDoNotTrack = true,
+                    sendGpc = true,
+                    denyDevicePermissions = true,
+                    lastUsedAt = baseTime - (i * 1000L),
+                    createdAt = baseTime
+                )
+            )
+        }
+        return safeCount
+    }
+
     suspend fun deleteProfile(profile: BrowserProfileEntity) = dao.deleteProfile(profile)
 
     suspend fun touchProfile(profileId: Long) = dao.touchProfile(profileId)
