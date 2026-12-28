@@ -33,12 +33,17 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -135,7 +140,35 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val msg = e.errorMessage?.toString().orEmpty()
+            if (msg.contains("developer", ignoreCase = true) || msg.contains("28444") || msg.contains("10:")) {
+                onAuthError("Google Sign-In config error (SHA-1 mismatch): $msg")
+            } else {
+                onAuthCancelled()
+            }
+        } catch (e: NoCredentialException) {
+            Log.e("Auth", "No Google credential available: ${e.errorMessage}", e)
+            val detail = e.errorMessage?.toString().orEmpty()
+            onAuthError(
+                if (detail.isNotBlank()) "No Google account available: $detail"
+                else "No Google account found on this device. Add a Google account in Settings and try again."
+            )
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e("Auth", "Credential provider misconfigured: ${e.errorMessage}", e)
+            onAuthError("Google Play Services Credential Manager is unavailable or outdated. Update Play Services.")
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.e("Auth", "Credential Manager unsupported: ${e.errorMessage}", e)
+            onAuthError("Google Sign-In is not supported on this device/Play Services version.")
+        } catch (e: GetCredentialException) {
+            val detail = e.errorMessage?.toString().orEmpty().ifBlank { e.localizedMessage.orEmpty() }
+            Log.e("Auth", "GetCredentialException [${e.type}]: $detail", e)
+            val hint = if (detail.contains("developer", ignoreCase = true) || detail.contains("28444") || detail.contains("10:")) {
+                " (APK signing SHA-1 does not match Firebase config.)"
+            } else ""
+            onAuthError("Sign-in failed (${e.type}): ${detail.ifBlank { "Unknown credential error" }}$hint")
+        } catch (e: FirebaseAuthException) {
+            Log.e("Auth", "FirebaseAuthException [${e.errorCode}]: ${e.message}", e)
+            onAuthError("Firebase auth failed (${e.errorCode}): ${e.localizedMessage ?: "Check Firebase Google provider."}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

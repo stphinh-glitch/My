@@ -189,7 +189,11 @@ private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
                 }
             }
 
-            val isApproved = (readyAccount?.status == AccountStatus.APPROVED && !isApprovalExpired) || cloudViewModel.isAdmin
+            val isDeviceMatched = readyAccount?.boundDeviceId.isNullOrBlank() ||
+                readyAccount?.boundDeviceId == deviceId
+            val isApproved = (readyAccount?.status == AccountStatus.APPROVED &&
+                !isApprovalExpired &&
+                isDeviceMatched) || cloudViewModel.isAdmin
 
             if (isApproved && (readyAccount != null || cloudViewModel.isAdmin)) {
                 VelaBrowserApp(

@@ -100,19 +100,44 @@ jobs:
           print(f"Firebase config verified: project_id={project_id}, database_id={db_id}, web_oauth=present")
           PY
 
-      - name: Ensure debug keystore exists
+      - name: Restore & verify debug keystore SHA-1
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
+            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              echo "Restoring debug.keystore from debug.keystore.base64..."
               tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+            elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret..."
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
             fi
           fi
           if [ ! -s debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            echo "::error::debug.keystore is missing (debug.keystore.base64 not found in repo or DEBUG_KEYSTORE_BASE64 secret). Refusing to generate a random keystore because Google Sign-In requires the exact registered SHA-1."
+            exit 1
           fi
+          ACTUAL_SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F'SHA1: ' '/SHA1:/{print $2; exit}' | tr -d ': \r\n' | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_SHA1="$(python3 - <<'PY'
+          import json
+          data = json.load(open("app/google-services.json", "r", encoding="utf-8"))
+          for c in data.get("client", []):
+              pkg = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              if pkg == "com.aistudio.velabrowser.kqxmtz":
+                  for o in c.get("oauth_client", []):
+                      h = o.get("android_info", {}).get("certificate_hash", "")
+                      if h:
+                          print(h.strip().lower())
+                          raise SystemExit(0)
+          PY
+          )"
+          echo "Keystore SHA-1: ${ACTUAL_SHA1:-MISSING}"
+          echo "Firebase SHA-1: ${EXPECTED_SHA1:-MISSING}"
+          if [ -z "$ACTUAL_SHA1" ] || [ -z "$EXPECTED_SHA1" ] || [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "::error::debug.keystore SHA-1 ($ACTUAL_SHA1) does not match app/google-services.json ($EXPECTED_SHA1). Google Sign-In will fail unless the exact keystore is used."
+            exit 1
+          fi
+          echo "Debug keystore SHA-1 matches Firebase OAuth client."
 
       - name: Build Debug APK
         run: |
