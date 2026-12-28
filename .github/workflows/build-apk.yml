@@ -104,51 +104,74 @@ jobs:
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
-              echo "Restoring debug.keystore from debug.keystore.base64..."
-              tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore || {
-                echo "::error::Failed to base64-decode debug.keystore.base64 from repo."
-                rm -f debug.keystore
-                exit 1
-              }
-            elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-              echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret (chars: ${#DEBUG_KEYSTORE_BASE64})..."
-              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > debug.keystore || {
-                echo "::error::DEBUG_KEYSTORE_BASE64 secret is set but failed to base64-decode. Re-copy only the single base64 line without quotes/backticks."
-                rm -f debug.keystore
-                exit 1
-              }
-            else
-              echo "debug.keystore.base64 in repo: $( [ -f debug.keystore.base64 ] && echo yes || echo no )"
-              echo "DEBUG_KEYSTORE_BASE64 secret set: no"
-            fi
-          fi
-          if [ ! -s debug.keystore ]; then
-            echo "::error::debug.keystore is missing. Add Repository Secret (NOT Variable/Environment) named DEBUG_KEYSTORE_BASE64, or create debug.keystore.base64 in repo root."
-            exit 1
-          fi
-          ACTUAL_SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F'SHA1: ' '/SHA1:/{print $2; exit}' | tr -d ': \r\n' | tr '[:upper:]' '[:lower:]')"
-          EXPECTED_SHA1="$(python3 - <<'PY'
-          import json
+          python3 - <<'PY'
+          import base64, os, re, subprocess, sys, json
+
+          ks_path = "debug.keystore"
+          b64_file = "debug.keystore.base64"
+          env_b64 = os.environ.get("DEBUG_KEYSTORE_BASE64", "")
+
+          raw = ""
+          source = ""
+          if os.path.isfile(ks_path) and os.path.getsize(ks_path) > 0:
+              source = "debug.keystore"
+          elif os.path.isfile(b64_file) and os.path.getsize(b64_file) > 0:
+              raw = open(b64_file, "r", encoding="utf-8", errors="ignore").read()
+              source = "debug.keystore.base64 (repo)"
+          elif env_b64.strip():
+              raw = env_b64
+              source = "DEBUG_KEYSTORE_BASE64 (secret)"
+          else:
+              print("::error::debug.keystore.base64 is not in repo AND DEBUG_KEYSTORE_BASE64 secret is empty in Actions Repository secrets.")
+              sys.exit(1)
+
+          if raw:
+              cleaned = re.sub(r"[^A-Za-z0-9+/=]", "", raw)
+              pad = (-len(cleaned)) % 4
+              if pad:
+                  cleaned += "=" * pad
+              print(f"Decoding {source}: raw_len={len(raw)}, cleaned_len={len(cleaned)}")
+              try:
+                  decoded = base64.b64decode(cleaned, validate=False)
+              except Exception as e:
+                  print(f"::error::Failed to decode {source}: {e}")
+                  sys.exit(1)
+              if len(decoded) < 1000:
+                  print(f"::error::{source} decoded to only {len(decoded)} bytes (truncated copy). Expected ~2650 bytes.")
+                  sys.exit(1)
+              with open(ks_path, "wb") as f:
+                  f.write(decoded)
+          else:
+              print(f"Using existing {source} ({os.path.getsize(ks_path)} bytes)")
+
+          res = subprocess.run(
+              ["keytool", "-list", "-v", "-keystore", ks_path, "-storepass", "android", "-alias", "androiddebugkey"],
+              capture_output=True, text=True
+          )
+          m = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", res.stdout)
+          actual = re.sub(r"[^0-9a-f]", "", m.group(1).lower()) if m else ""
+          if not actual:
+              print(f"::error::Decoded {source} is not a valid debug.keystore (keytool failed). Re-copy debug.keystore.base64 accurately.")
+              sys.exit(1)
+
           data = json.load(open("app/google-services.json", "r", encoding="utf-8"))
+          expected = ""
           for c in data.get("client", []):
               pkg = c.get("client_info", {}).get("android_client_info", {}).get("package_name")
               if pkg == "com.aistudio.velabrowser.kqxmtz":
                   for o in c.get("oauth_client", []):
                       h = o.get("android_info", {}).get("certificate_hash", "")
                       if h:
-                          print(h.strip().lower())
-                          raise SystemExit(0)
+                          expected = h.strip().lower()
+                          break
+
+          print(f"Keystore SHA-1: {actual}")
+          print(f"Firebase SHA-1: {expected or 'MISSING'}")
+          if not expected or actual != expected:
+              print(f"::error::debug.keystore SHA-1 ({actual}) does not match app/google-services.json ({expected}).")
+              sys.exit(1)
+          print("Debug keystore SHA-1 matches Firebase OAuth client.")
           PY
-          )"
-          echo "Keystore SHA-1: ${ACTUAL_SHA1:-MISSING}"
-          echo "Firebase SHA-1: ${EXPECTED_SHA1:-MISSING}"
-          if [ -z "$ACTUAL_SHA1" ] || [ -z "$EXPECTED_SHA1" ] || [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
-            echo "::error::debug.keystore SHA-1 ($ACTUAL_SHA1) does not match app/google-services.json ($EXPECTED_SHA1). Google Sign-In will fail unless the exact keystore is used."
-            exit 1
-          fi
-          echo "Debug keystore SHA-1 matches Firebase OAuth client."
 
       - name: Build Debug APK
         run: |
