@@ -1,0 +1,15 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-velabrow-c16490d2-ddf1-4406-8c52-5c31245ea417",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 8085
+    },
+    "ui": {
+      "enabled": false
+    }
+  }
+}

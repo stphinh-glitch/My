@@ -19,8 +19,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 object WebPrivacyEngine {
     private val proxyExecutor = Executors.newSingleThreadExecutor()
+
     @Volatile
     private var hasActiveProxyOverride = false
+
+    @Volatile
+    var activeParsedProxy: ParsedProxy? = null
+        private set
 
     fun resolveUserAgent(profile: BrowserProfileEntity, defaultUserAgent: String): String {
         val preset = UserAgentPreset.fromId(profile.userAgentPresetId)
@@ -99,9 +104,20 @@ object WebPrivacyEngine {
         runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }
             .getOrDefault(false)
 
-    fun applyProxy(proxyRule: String, onStatus: (String) -> Unit) {
+    fun applyProxy(
+        proxyRule: String,
+        webViewContext: android.content.Context? = null,
+        onStatus: (String) -> Unit
+    ) {
         val trimmed = proxyRule.trim()
+        if (webViewContext != null) {
+            runCatching {
+                WebViewDatabase.getInstance(webViewContext).clearHttpAuthUsernamePassword()
+            }
+        }
+
         if (trimmed.isEmpty()) {
+            activeParsedProxy = null
             if (!hasActiveProxyOverride) {
                 onStatus("Direct connection")
                 return
@@ -123,22 +139,41 @@ object WebPrivacyEngine {
             return
         }
 
+        val parsed = ProxyParser.parse(trimmed)
+        if (parsed == null) {
+            activeParsedProxy = null
+            onStatus("Invalid proxy format (use host:port:user:pass or user:pass:host:port)")
+            return
+        }
+
+        // Update active proxy immediately so HTTP 407 auth & IP checks can read credentials
+        activeParsedProxy = parsed
+
         if (!isProxyOverrideSupported()) {
-            onStatus("Unsupported on this WebView")
+            onStatus("Proxy parsed (${parsed.displayLabel}), WebView override unsupported")
             return
         }
 
         runCatching {
+            // Do NOT call .addDirect() so traffic never silently leaks the real IP on proxy failure
             val config = ProxyConfig.Builder()
-                .addProxyRule(trimmed)
-                .addDirect()
+                .addProxyRule(parsed.proxyRuleUrl)
                 .build()
             ProxyController.getInstance().setProxyOverride(config, proxyExecutor) {
                 hasActiveProxyOverride = true
-                onStatus("Proxy active: $trimmed")
+                onStatus("Proxy active: ${parsed.displayLabel}")
             }
         }.onFailure { err ->
-            onStatus("Invalid proxy rule (${err.localizedMessage ?: "format error"})")
+            onStatus("Proxy error: ${err.localizedMessage ?: "invalid rule"}")
+        }
+    }
+
+    suspend fun applyProxyAndAwait(
+        proxyRule: String,
+        webViewContext: android.content.Context? = null
+    ): String = suspendCancellableCoroutine { cont ->
+        applyProxy(proxyRule, webViewContext) { status ->
+            if (cont.isActive) cont.resume(status)
         }
     }
 

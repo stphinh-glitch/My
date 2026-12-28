@@ -118,5 +118,5 @@ enum class AppDestination {
     BROWSER,
     PROFILES,
     SHIELD,
-    VAULT
+    PROFILE
 }

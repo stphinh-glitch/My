@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -889,6 +890,7 @@ private fun ChromiumWebViewHost(
                         super.onPageStarted(view, url, favicon)
                         if (stateHolder.isDestroyed || view == null || url == null) return
                         stateHolder.lastMainFrameUrl = url
+                        stateHolder.authRetryCounts.clear()
                         runCatching {
                             onPageStarted(url, view.canGoBack(), view.canGoForward())
                         }
@@ -922,6 +924,36 @@ private fun ChromiumWebViewHost(
                                 latestOnLoadError(description.ifBlank { "Failed to load this webpage." })
                             }
                         }
+                    }
+
+                    override fun onReceivedHttpAuthRequest(
+                        view: WebView?,
+                        handler: HttpAuthHandler?,
+                        host: String?,
+                        realm: String?
+                    ) {
+                        val proxy = WebPrivacyEngine.activeParsedProxy
+                        if (proxy != null && proxy.hasAuth && handler != null) {
+                            val key = "${host.orEmpty()}:${realm.orEmpty()}"
+                            val attempts = (stateHolder.authRetryCounts[key] ?: 0) + 1
+                            stateHolder.authRetryCounts[key] = attempts
+                            if (attempts <= 2) {
+                                handler.proceed(proxy.username, proxy.password)
+                                return
+                            }
+                            handler.cancel()
+                            if (!stateHolder.isDestroyed) {
+                                mainHandler.post {
+                                    if (!stateHolder.isDestroyed) {
+                                        latestOnLoadError(
+                                            "Proxy authentication failed for ${proxy.host}:${proxy.port}. Verify username and password."
+                                        )
+                                    }
+                                }
+                            }
+                            return
+                        }
+                        super.onReceivedHttpAuthRequest(view, handler, host, realm)
                     }
 
                     override fun onReceivedSslError(
@@ -1024,6 +1056,7 @@ private class WebViewRuntimeState {
     @Volatile var lastMainFrameUrl: String = ""
     var lastSettingsKey: String = ""
     val upgradedHosts: MutableSet<String> = mutableSetOf()
+    val authRetryCounts: MutableMap<String, Int> = mutableMapOf()
 }
 
 private fun profileSettingsKey(profile: BrowserProfileEntity): String = listOf(
@@ -1031,6 +1064,7 @@ private fun profileSettingsKey(profile: BrowserProfileEntity): String = listOf(
     profile.userAgentPresetId,
     profile.customUserAgent,
     profile.acceptLanguage,
+    profile.proxyServer,
     profile.blockThirdPartyCookies,
     profile.httpsOnly,
     profile.javaScriptEnabled,

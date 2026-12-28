@@ -4,18 +4,22 @@ import android.app.Application
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AccountSecurity
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.BrowserProfileEntity
 import com.example.data.local.HistoryEntryEntity
+import com.example.data.local.UserAccountEntity
 import com.example.data.local.VelaDatabase
 import com.example.data.model.AppDestination
 import com.example.data.model.BlockedRequestEntry
 import com.example.data.model.BrowserTab
 import com.example.data.model.DiagnosticStatus
 import com.example.data.model.ExposureDiagnosticItem
+import com.example.data.repository.AccountActionResult
 import com.example.data.repository.BrowserRepository
 import com.example.privacy.ConnectionCheckState
 import com.example.privacy.NetworkDiagnostics
+import com.example.privacy.ProxyParser
 import com.example.privacy.TrackerBlocklist
 import com.example.privacy.UrlSanitizer
 import com.example.privacy.WebPrivacyEngine
@@ -53,8 +57,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val defaultUserAgent: String
         get() = _cachedDefaultUa ?: fallbackUserAgent
 
+    val deviceId: String = AccountSecurity.getDeviceId(application)
+
     val profiles: StateFlow<List<BrowserProfileEntity>> = repository.profiles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val accounts: StateFlow<List<UserAccountEntity>> = repository.accounts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _signedInAccount = MutableStateFlow<UserAccountEntity?>(null)
+    val signedInAccount: StateFlow<UserAccountEntity?> = _signedInAccount.asStateFlow()
+
+    private val _accountError = MutableStateFlow<String?>(null)
+    val accountError: StateFlow<String?> = _accountError.asStateFlow()
 
     private val _activeProfileId = MutableStateFlow<Long?>(null)
     val activeProfileId: StateFlow<Long?> = _activeProfileId.asStateFlow()
@@ -101,14 +116,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
+            val savedId = AccountSecurity.getSavedAccountId(application)
+            if (savedId > 0L) {
+                val restored = withContext(Dispatchers.IO) { repository.getAccountById(savedId) }
+                if (restored != null && restored.status == "APPROVED" &&
+                    (restored.boundDeviceId.isBlank() || restored.boundDeviceId == deviceId)
+                ) {
+                    _signedInAccount.value = restored
+                } else {
+                    AccountSecurity.clearSignedInAccountId(application)
+                }
+            }
             repository.ensureDefaultProfiles()
             profiles.collect { list ->
                 if (list.isNotEmpty() && (_activeProfileId.value == null || list.none { it.id == _activeProfileId.value })) {
                     val first = list.first()
                     _activeProfileId.value = first.id
                     ensureTabExists(first.id)
-                    WebPrivacyEngine.applyProxy(first.proxyServer) { status ->
-                        _proxyStatus.value = status
+                    _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(first.proxyServer, getApplication())
+                    if (first.ipBasedTimezone && first.resolvedTimezone.isBlank() || first.acceptLanguage.isBlank()) {
+                        checkConnectionInfo(isManualRefresh = false)
                     }
                 }
             }
@@ -376,14 +403,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _sessionNonce.update { it + 1L }
                 ensureTabExists(target.id)
 
-                WebPrivacyEngine.applyProxy(target.proxyServer) { status ->
-                    _proxyStatus.value = status
-                }
+                _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(target.proxyServer, getApplication())
 
                 val targetTab = currentTabFor(target.id)
                 if (targetTab != null && targetTab.url.isNotBlank()) {
                     _pendingLoadUrl.value = targetTab.url
                 }
+
+                // Read-only lookup (only fills blank fields on brand-new profiles, never overwrites saved settings)
+                checkConnectionInfo(isManualRefresh = false)
 
                 if (openBrowser) _activeDestination.value = AppDestination.BROWSER
                 _snackbarMessage.value = "Switched to ${target.name} (isolated session)"
@@ -394,24 +422,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveProfile(profile: BrowserProfileEntity, activateImmediately: Boolean = false) {
+        val normalizedProxy = ProxyParser.normalizeForStorage(profile.proxyServer)
+        val cleanProfile = profile.copy(
+            proxyServer = normalizedProxy,
+            lastUsedAt = System.currentTimeMillis()
+        )
         viewModelScope.launch {
             val savedId = withContext(Dispatchers.IO) {
-                repository.saveProfile(profile.copy(lastUsedAt = System.currentTimeMillis()))
+                repository.saveProfile(cleanProfile)
             }
             if (activateImmediately || _activeProfileId.value == savedId) {
-                WebPrivacyEngine.applyProxy(profile.proxyServer) { status ->
-                    _proxyStatus.value = status
-                }
+                _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(cleanProfile.proxyServer, getApplication())
                 webViewRef?.get()?.let { wv ->
-                    WebPrivacyEngine.applyProfileSettings(wv, profile.copy(id = savedId), defaultUserAgent)
+                    WebPrivacyEngine.applyProfileSettings(wv, cleanProfile.copy(id = savedId), defaultUserAgent)
                 }
                 if (activateImmediately && _activeProfileId.value != savedId) {
                     switchProfile(savedId, openBrowser = true)
                 } else {
+                    checkConnectionInfo(isManualRefresh = false)
                     _snackbarMessage.value = "Profile saved"
                 }
             } else {
-                _snackbarMessage.value = "Created profile \"${profile.name}\""
+                _snackbarMessage.value = "Created profile \"${cleanProfile.name}\""
             }
         }
     }
@@ -426,9 +458,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun bulkCreateProfiles(
         prefix: String,
         count: Int,
-        userAgentPresetId: String,
+        fallbackUaPresetId: String,
+        rotateUaPresets: Boolean,
+        userAgentList: List<String>,
         acceptLanguage: String,
-        proxyServer: String,
+        proxyList: List<String>,
+        ipBasedTimezone: Boolean,
         ephemeralSession: Boolean
     ) {
         viewModelScope.launch {
@@ -436,24 +471,153 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 repository.createBulkProfiles(
                     prefix = prefix,
                     count = count,
-                    userAgentPresetId = userAgentPresetId,
+                    fallbackUserAgentPresetId = fallbackUaPresetId,
+                    rotateUserAgentPresets = rotateUaPresets,
+                    userAgentList = userAgentList,
                     acceptLanguage = acceptLanguage,
-                    proxyServer = proxyServer,
+                    proxyList = proxyList,
+                    ipBasedTimezone = ipBasedTimezone,
                     ephemeralSession = ephemeralSession
                 )
             }
-            _snackbarMessage.value = "Created $created isolated profiles"
+            _snackbarMessage.value = "Created $created isolated profiles (1-to-1 UA/Proxy)"
         }
     }
 
-    fun checkConnectionInfo() {
+    fun checkConnectionInfo(isManualRefresh: Boolean = false) {
         viewModelScope.launch {
+            val active = currentActiveProfile()
+            val rawProxy = active?.proxyServer?.trim().orEmpty()
+            val parsedProxy = if (rawProxy.isNotEmpty()) ProxyParser.parse(rawProxy) else null
+
+            if (rawProxy.isNotEmpty() && parsedProxy == null) {
+                _connectionCheckState.value = ConnectionCheckState.Error(
+                    "Invalid proxy format. Use hostname:port:username:password or username:password:hostname:port"
+                )
+                return@launch
+            }
+
             _connectionCheckState.value = ConnectionCheckState.Loading
-            val result = NetworkDiagnostics.fetchConnectionInfo()
-            _connectionCheckState.value = result.fold(
-                onSuccess = { ConnectionCheckState.Success(it) },
-                onFailure = { ConnectionCheckState.Error(it.localizedMessage ?: "Connection check failed") }
+            val result = NetworkDiagnostics.fetchConnectionInfo(parsedProxy)
+            result.fold(
+                onSuccess = { info ->
+                    _connectionCheckState.value = ConnectionCheckState.Success(info)
+                    // Never overwrite already-saved profile fields on Refresh or re-check.
+                    // Only fill blank initial fields on automatic first-time detection.
+                    if (!isManualRefresh && active != null) {
+                        val targetTz = if (active.ipBasedTimezone && active.resolvedTimezone.isBlank()) {
+                            info.ipTimezone
+                        } else {
+                            active.resolvedTimezone
+                        }
+                        val targetIp = if (active.ipBasedTimezone && active.resolvedIp.isBlank()) {
+                            info.ip
+                        } else {
+                            active.resolvedIp
+                        }
+                        val targetLang = if (active.acceptLanguage.isBlank()) {
+                            info.suggestedAcceptLanguage
+                        } else {
+                            active.acceptLanguage
+                        }
+                        val changed = targetTz != active.resolvedTimezone ||
+                            targetIp != active.resolvedIp ||
+                            targetLang != active.acceptLanguage
+                        if (changed) {
+                            withContext(Dispatchers.IO) {
+                                repository.updateProfileIpMeta(
+                                    profileId = active.id,
+                                    timezone = targetTz,
+                                    ip = targetIp,
+                                    acceptLanguage = targetLang
+                                )
+                            }
+                            val updated = active.copy(
+                                resolvedTimezone = targetTz,
+                                resolvedIp = targetIp,
+                                acceptLanguage = targetLang
+                            )
+                            webViewRef?.get()?.let { wv ->
+                                WebPrivacyEngine.applyProfileSettings(wv, updated, defaultUserAgent)
+                            }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _connectionCheckState.value = ConnectionCheckState.Error(
+                        err.localizedMessage ?: "Connection check failed"
+                    )
+                }
             )
+        }
+    }
+
+    fun clearAccountError() {
+        _accountError.value = null
+    }
+
+    fun registerAccount(fullName: String, email: String, password: String) {
+        viewModelScope.launch {
+            _accountError.value = null
+            when (val res = withContext(Dispatchers.IO) {
+                repository.registerAccount(fullName, email, password, deviceId)
+            }) {
+                is AccountActionResult.Success -> {
+                    if (res.account.status == "APPROVED") {
+                        _signedInAccount.value = res.account
+                        AccountSecurity.saveSignedInAccountId(getApplication(), res.account.id)
+                    }
+                    _snackbarMessage.value = res.message
+                }
+                is AccountActionResult.Error -> _accountError.value = res.message
+            }
+        }
+    }
+
+    fun loginAccount(email: String, password: String) {
+        viewModelScope.launch {
+            _accountError.value = null
+            when (val res = withContext(Dispatchers.IO) {
+                repository.loginAccount(email, password, deviceId)
+            }) {
+                is AccountActionResult.Success -> {
+                    _signedInAccount.value = res.account
+                    AccountSecurity.saveSignedInAccountId(getApplication(), res.account.id)
+                    _snackbarMessage.value = res.message
+                }
+                is AccountActionResult.Error -> _accountError.value = res.message
+            }
+        }
+    }
+
+    fun logoutAccount() {
+        AccountSecurity.clearSignedInAccountId(getApplication())
+        _signedInAccount.value = null
+        _accountError.value = null
+        _snackbarMessage.value = "Signed out"
+    }
+
+    fun adminUpdateAccountStatus(
+        accountId: Long,
+        newStatus: String,
+        reason: String,
+        clearDeviceBinding: Boolean
+    ) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                repository.updateAccountStatus(accountId, newStatus, reason, clearDeviceBinding)
+            }
+            _snackbarMessage.value = when {
+                clearDeviceBinding -> "Account reactivated & device binding reset"
+                else -> "Account updated to $newStatus"
+            }
+        }
+    }
+
+    fun adminDeleteAccount(accountId: Long) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.deleteAccount(accountId) }
+            _snackbarMessage.value = "Account deleted"
         }
     }
 
@@ -477,13 +641,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun bulkDeleteProfiles(ids: Set<Long>) {
+        val current = profiles.value
+        if (ids.isEmpty()) return
+        val maxRemovable = (current.size - 1).coerceAtLeast(0)
+        if (maxRemovable == 0) {
+            _snackbarMessage.value = "Keep at least one browser profile."
+            return
+        }
+        val toDelete = current.map { it.id }.filter { it in ids }.take(maxRemovable)
+        if (toDelete.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repository.deleteProfilesByIds(toDelete) }
+            _tabsByProfile.update { it - toDelete.toSet() }
+            _activeTabIdByProfile.update { it - toDelete.toSet() }
+            toDelete.forEach { visitedOriginsByProfile.remove(it) }
+            val skipped = ids.size - toDelete.size
+            _snackbarMessage.value = if (skipped > 0) {
+                "Deleted ${toDelete.size} profiles (kept 1 minimum session)"
+            } else {
+                "Deleted ${toDelete.size} profiles"
+            }
+        }
+    }
+
     fun updateActiveProfileSetting(transform: (BrowserProfileEntity) -> BrowserProfileEntity) {
         val current = currentActiveProfile() ?: return
         val updated = transform(current)
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repository.saveProfile(updated) }
-            WebPrivacyEngine.applyProxy(updated.proxyServer) { status ->
-                _proxyStatus.value = status
+            if (updated.proxyServer != current.proxyServer) {
+                _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(updated.proxyServer, getApplication())
             }
             webViewRef?.get()?.let { wv ->
                 WebPrivacyEngine.applyProfileSettings(wv, updated, defaultUserAgent)
@@ -583,10 +771,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 copyable = true
             ),
             ExposureDiagnosticItem(
-                label = "Device Timezone (OS)",
-                value = java.util.TimeZone.getDefault().id,
-                status = DiagnosticStatus.STANDARD,
-                detail = "Android WebView exposes OS timezone to JS; change device timezone or use a dedicated environment if needed."
+                label = "Profile Timezone Mode",
+                value = if (profile.ipBasedTimezone) {
+                    "IP-Based (${profile.resolvedTimezone.ifBlank { "Pending detection" }})"
+                } else {
+                    "System (${java.util.TimeZone.getDefault().id})"
+                },
+                status = if (profile.ipBasedTimezone) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
+                detail = if (profile.ipBasedTimezone) {
+                    "Derived from IP lookup${profile.resolvedIp.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}. Android OS clock remains system-controlled."
+                } else {
+                    "Using Android OS system timezone (${java.util.TimeZone.getDefault().id})."
+                }
             ),
             ExposureDiagnosticItem(
                 label = "WebRTC Media Permissions",

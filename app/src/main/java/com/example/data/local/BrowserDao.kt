@@ -29,11 +29,20 @@ interface BrowserDao {
     @Delete
     suspend fun deleteProfile(profile: BrowserProfileEntity)
 
+    @Query("DELETE FROM browser_profiles WHERE id IN (:ids)")
+    suspend fun deleteProfilesByIds(ids: List<Long>)
+
     @Query("UPDATE browser_profiles SET lastUsedAt = :timestamp WHERE id = :profileId")
     suspend fun touchProfile(profileId: Long, timestamp: Long = System.currentTimeMillis())
 
     @Query("UPDATE browser_profiles SET totalTrackersBlocked = totalTrackersBlocked + :delta WHERE id = :profileId")
     suspend fun incrementTrackersBlocked(profileId: Long, delta: Int)
+
+    @Query("UPDATE browser_profiles SET resolvedTimezone = :timezone, resolvedIp = :ip WHERE id = :profileId")
+    suspend fun updateProfileTimezoneMeta(profileId: Long, timezone: String, ip: String)
+
+    @Query("UPDATE browser_profiles SET resolvedTimezone = :timezone, resolvedIp = :ip, acceptLanguage = :acceptLanguage WHERE id = :profileId")
+    suspend fun updateProfileIpMeta(profileId: Long, timezone: String, ip: String, acceptLanguage: String)
 
     // Bookmarks
     @Query("SELECT * FROM bookmarks WHERE profileId = :profileId ORDER BY createdAt DESC")
@@ -70,4 +79,26 @@ interface BrowserDao {
 
     @Query("DELETE FROM profile_cookies WHERE profileId = :profileId")
     suspend fun clearCookiesForProfile(profileId: Long)
+
+    // Local User Accounts (Approval & Single-Device Binding)
+    @Query("SELECT * FROM user_accounts ORDER BY isAdmin DESC, createdAt DESC")
+    fun observeAccounts(): Flow<List<UserAccountEntity>>
+
+    @Query("SELECT * FROM user_accounts WHERE email = :email LIMIT 1")
+    suspend fun getAccountByEmail(email: String): UserAccountEntity?
+
+    @Query("SELECT * FROM user_accounts WHERE id = :accountId LIMIT 1")
+    suspend fun getAccountById(accountId: Long): UserAccountEntity?
+
+    @Query("SELECT COUNT(*) FROM user_accounts")
+    suspend fun getAccountCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertAccount(account: UserAccountEntity): Long
+
+    @Update
+    suspend fun updateAccount(account: UserAccountEntity)
+
+    @Query("DELETE FROM user_accounts WHERE id = :accountId")
+    suspend fun deleteAccountById(accountId: Long)
 }

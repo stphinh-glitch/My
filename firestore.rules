@@ -1,0 +1,183 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != '';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'czsk23@gmail.com';
+    }
+
+    function isValidStatus(s) {
+      return s in ['PENDING', 'APPROVED', 'DECLINED', 'SUSPENDED'];
+    }
+
+    function isValidAccount(data) {
+      return data.keys().hasAll([
+        'userId', 'email', 'displayName', 'status',
+        'boundDeviceId', 'suspensionReason', 'redeemedKeyCode',
+        'createdAt', 'lastLoginAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'email', 'displayName', 'status',
+        'boundDeviceId', 'suspensionReason', 'redeemedKeyCode',
+        'statusExpiresAt', 'createdAt', 'lastLoginAt'
+      ])
+      && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+      && data.email is string && data.email.size() > 2 && data.email.size() <= 200
+      && data.displayName is string && data.displayName.size() <= 120
+      && isValidStatus(data.status)
+      && data.boundDeviceId is string && data.boundDeviceId.size() <= 128
+      && data.suspensionReason is string && data.suspensionReason.size() <= 300
+      && data.redeemedKeyCode is string && data.redeemedKeyCode.size() <= 64
+      && (!('statusExpiresAt' in data) || data.statusExpiresAt is timestamp)
+      && data.createdAt is timestamp && data.createdAt <= request.time
+      && data.lastLoginAt is timestamp && data.lastLoginAt <= request.time;
+    }
+
+    function keepsStatusExpiry() {
+      return (!('statusExpiresAt' in request.resource.data) && !('statusExpiresAt' in resource.data))
+        || (('statusExpiresAt' in request.resource.data) && ('statusExpiresAt' in resource.data)
+            && request.resource.data.statusExpiresAt == resource.data.statusExpiresAt);
+    }
+
+    function isValidAccessKey(data, code) {
+      return data.keys().hasAll([
+        'code', 'used', 'redeemedByUid', 'redeemedByEmail', 'boundDeviceId', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'code', 'used', 'redeemedByUid', 'redeemedByEmail', 'boundDeviceId', 'createdAt', 'redeemedAt'
+      ])
+      && data.code is string && data.code == code && data.code.size() >= 8 && data.code.size() <= 64
+      && data.used is bool
+      && data.redeemedByUid is string && data.redeemedByUid.size() <= 128
+      && data.redeemedByEmail is string && data.redeemedByEmail.size() <= 200
+      && data.boundDeviceId is string && data.boundDeviceId.size() <= 128
+      && data.createdAt is timestamp && data.createdAt <= request.time
+      && (!('redeemedAt' in data) || (data.redeemedAt is timestamp && data.redeemedAt <= request.time));
+    }
+
+    match /accounts/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(userId)
+        && isValidAccount(request.resource.data)
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.status == (isAdmin() ? 'APPROVED' : 'PENDING')
+        && request.resource.data.redeemedKeyCode == ''
+        && request.resource.data.suspensionReason == ''
+        && !('statusExpiresAt' in request.resource.data);
+
+      allow update: if isValidAccount(request.resource.data)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+                .hasOnly(['displayName', 'lastLoginAt', 'boundDeviceId'])
+            && (resource.data.boundDeviceId == '' || request.resource.data.boundDeviceId == resource.data.boundDeviceId)
+          )
+          || (
+            isOwner(userId)
+            && resource.data.status == 'APPROVED'
+            && resource.data.boundDeviceId != ''
+            && request.resource.data.boundDeviceId == resource.data.boundDeviceId
+            && request.resource.data.status == 'SUSPENDED'
+            && request.resource.data.suspensionReason.size() > 0
+            && request.resource.data.redeemedKeyCode == resource.data.redeemedKeyCode
+            && keepsStatusExpiry()
+          )
+          || (
+            isOwner(userId)
+            && resource.data.status == 'APPROVED'
+            && ('statusExpiresAt' in resource.data)
+            && resource.data.statusExpiresAt <= request.time
+            && request.resource.data.status == 'SUSPENDED'
+            && !('statusExpiresAt' in request.resource.data)
+            && request.resource.data.boundDeviceId == resource.data.boundDeviceId
+            && request.resource.data.redeemedKeyCode == resource.data.redeemedKeyCode
+            && request.resource.data.suspensionReason.size() > 0
+          )
+          || (
+            isOwner(userId)
+            && resource.data.status in ['SUSPENDED', 'DECLINED']
+            && ('statusExpiresAt' in resource.data)
+            && resource.data.statusExpiresAt <= request.time
+            && request.resource.data.status == 'PENDING'
+            && !('statusExpiresAt' in request.resource.data)
+            && request.resource.data.boundDeviceId == resource.data.boundDeviceId
+            && request.resource.data.redeemedKeyCode == resource.data.redeemedKeyCode
+            && request.resource.data.suspensionReason == ''
+          )
+          || (
+            isOwner(userId)
+            && resource.data.status == 'PENDING'
+            && request.resource.data.status == 'APPROVED'
+            && request.resource.data.redeemedKeyCode.size() >= 8
+            && request.resource.data.boundDeviceId.size() > 0
+            && keepsStatusExpiry()
+            && (resource.data.boundDeviceId == '' || request.resource.data.boundDeviceId == resource.data.boundDeviceId)
+            && get(/databases/$(database)/documents/access_keys/$(request.resource.data.redeemedKeyCode)).data.used == false
+            && getAfter(/databases/$(database)/documents/access_keys/$(request.resource.data.redeemedKeyCode)).data.used == true
+            && getAfter(/databases/$(database)/documents/access_keys/$(request.resource.data.redeemedKeyCode)).data.redeemedByUid == request.auth.uid
+            && getAfter(/databases/$(database)/documents/access_keys/$(request.resource.data.redeemedKeyCode)).data.redeemedByEmail == request.auth.token.email
+            && getAfter(/databases/$(database)/documents/access_keys/$(request.resource.data.redeemedKeyCode)).data.boundDeviceId == request.resource.data.boundDeviceId
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    match /access_keys/{code} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidAccessKey(request.resource.data, code)
+        && request.resource.data.used == false
+        && request.resource.data.redeemedByUid == ''
+        && request.resource.data.redeemedByEmail == ''
+        && request.resource.data.boundDeviceId == '';
+
+      allow update: if isValidAccessKey(request.resource.data, code)
+        && request.resource.data.code == resource.data.code
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (
+          isAdmin()
+          || (
+            isSignedIn()
+            && resource.data.used == false
+            && request.resource.data.used == true
+            && request.resource.data.redeemedByUid == request.auth.uid
+            && request.resource.data.redeemedByEmail == request.auth.token.email
+            && request.resource.data.boundDeviceId.size() > 0
+            && ('redeemedAt' in request.resource.data)
+            && get(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.status == 'PENDING'
+            && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.status == 'APPROVED'
+            && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.redeemedKeyCode == code
+            && getAfter(/databases/$(database)/documents/accounts/$(request.auth.uid)).data.boundDeviceId == request.resource.data.boundDeviceId
+          )
+        );
+
+      allow delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

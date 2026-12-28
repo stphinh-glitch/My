@@ -2,11 +2,15 @@
     <string name="app_name">Vela Browser</string>
     <string name="nav_browser">Browser</string>
     <string name="nav_profiles">Profiles</string>
+    <string name="nav_sessions">Sessions</string>
     <string name="nav_shield">Shield</string>
     <string name="nav_vault">Vault</string>
-    <string name="access_official_credit">Officials apps from Azaz,Sakib,Redoyan Bhai❤️</string>
-    <string name="access_gate_subtitle">Enter the access code once after installation to unlock Vela Browser.</string>
-    <string name="access_code_label">Access Code</string>
+    <string name="nav_profile_account">Profile</string>
+    <string name="access_contact_banner">For access contact Telegram: @Kune5987</string>
+    <string name="profile_account_title">Profile</string>
+    <string name="profile_account_subtitle">Cloud account sync, Admin approval, single-use keys, and session data.</string>
+    <string name="access_gate_subtitle">Enter a valid access key to unlock Vela Browser on this device.</string>
+    <string name="access_code_label">Access Key</string>
     <string name="access_unlock_button">Unlock App</string>
 
     <string name="hero_badge">CHROMIUM WEBVIEW ENGINE</string>

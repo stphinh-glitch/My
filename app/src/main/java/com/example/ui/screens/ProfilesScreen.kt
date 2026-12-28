@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,16 +20,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -40,6 +46,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,12 +81,17 @@ fun ProfilesScreen(
     onSaveProfile: (BrowserProfileEntity, Boolean) -> Unit,
     onDuplicateProfile: (BrowserProfileEntity) -> Unit,
     onDeleteProfile: (BrowserProfileEntity) -> Unit,
-    onBulkCreateProfiles: (String, Int, String, String, String, Boolean) -> Unit
+    onBulkCreateProfiles: (String, Int, String, Boolean, List<String>, String, List<String>, Boolean, Boolean) -> Unit,
+    onBulkDeleteProfiles: (Set<Long>) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var editorOpen by remember { mutableStateOf(false) }
     var bulkOpen by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<BrowserProfileEntity?>(null) }
+
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<Long>()) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
 
     val filtered = remember(profiles, query) {
         val q = query.trim().lowercase()
@@ -91,20 +103,31 @@ fun ProfilesScreen(
         }
     }
 
+    val exitSelection: () -> Unit = {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    val toggleSelected: (Long) -> Unit = { id ->
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
     Scaffold(
         containerColor = Color.Transparent,
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    editingProfile = null
-                    editorOpen = true
-                },
-                icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.new_profile)) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("create_profile_fab")
-            )
+            if (!selectionMode) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        editingProfile = null
+                        editorOpen = true
+                    },
+                    icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                    text = { Text(stringResource(R.string.new_profile)) },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("create_profile_fab")
+                )
+            }
         }
     ) { innerPadding ->
         LazyColumn(
@@ -115,31 +138,124 @@ fun ProfilesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Text(
-                            text = stringResource(R.string.profiles_title),
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = stringResource(R.string.profiles_subtitle),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.profiles_title),
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = stringResource(R.string.profiles_subtitle),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { bulkOpen = true },
-                        modifier = Modifier.testTag("bulk_create_button")
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Bulk +")
+                        if (!selectionMode) {
+                            OutlinedButton(
+                                onClick = { bulkOpen = true },
+                                modifier = Modifier.testTag("bulk_create_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Bulk Create")
+                            }
+                            OutlinedButton(
+                                enabled = profiles.size > 1,
+                                onClick = { selectionMode = true },
+                                modifier = Modifier.testTag("bulk_delete_mode_button")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = if (profiles.size > 1) VelaRose else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Bulk Delete")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (selectionMode) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = VelaRose.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, VelaRose.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = exitSelection,
+                                    modifier = Modifier.testTag("cancel_bulk_select_button")
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                                }
+                                Text(
+                                    text = "${selectedIds.size} selected",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        val allFilteredIds = filtered.map { it.id }.toSet()
+                                        selectedIds = if (selectedIds.containsAll(allFilteredIds)) {
+                                            emptySet()
+                                        } else {
+                                            allFilteredIds
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("bulk_select_all_button")
+                                ) {
+                                    Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("All")
+                                }
+                                Button(
+                                    enabled = selectedIds.isNotEmpty(),
+                                    onClick = { confirmBulkDelete = true },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = VelaRose,
+                                        contentColor = MaterialTheme.colorScheme.background
+                                    ),
+                                    modifier = Modifier.testTag("confirm_bulk_delete_trigger")
+                                ) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Delete")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -180,6 +296,9 @@ fun ProfilesScreen(
                         profile = profile,
                         isActive = profile.id == activeProfileId,
                         canDelete = profiles.size > 1,
+                        selectionMode = selectionMode,
+                        isSelected = profile.id in selectedIds,
+                        onToggleSelect = { toggleSelected(profile.id) },
                         onLaunch = { onSwitchProfile(profile.id) },
                         onEdit = {
                             editingProfile = profile
@@ -207,9 +326,47 @@ fun ProfilesScreen(
     if (bulkOpen) {
         BulkCreateProfilesSheet(
             onDismiss = { bulkOpen = false },
-            onCreateBatch = { prefix, count, uaId, lang, proxy, ephemeral ->
+            onCreateBatch = { prefix, count, fallbackUaId, rotateUa, uaList, lang, proxyList, ipTz, ephemeral ->
                 bulkOpen = false
-                onBulkCreateProfiles(prefix, count, uaId, lang, proxy, ephemeral)
+                onBulkCreateProfiles(prefix, count, fallbackUaId, rotateUa, uaList, lang, proxyList, ipTz, ephemeral)
+            }
+        )
+    }
+
+    if (confirmBulkDelete) {
+        val removableCount = selectedIds.size.coerceAtMost((profiles.size - 1).coerceAtLeast(0))
+        val keepOneNotice = if (selectedIds.size >= profiles.size) {
+            " At least 1 session will be kept so the browser stays usable."
+        } else {
+            ""
+        }
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("Delete $removableCount selected profiles?") },
+            text = {
+                Text("This permanently deletes the selected isolated sessions, along with their bookmarks, history, and cookies.$keepOneNotice")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toDelete = selectedIds
+                        confirmBulkDelete = false
+                        exitSelection()
+                        onBulkDeleteProfiles(toDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = VelaRose,
+                        contentColor = MaterialTheme.colorScheme.background
+                    ),
+                    modifier = Modifier.testTag("dialog_confirm_bulk_delete")
+                ) {
+                    Text("Delete ($removableCount)")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBulkDelete = false }) {
+                    Text("Cancel")
+                }
             }
         )
     }
@@ -220,6 +377,9 @@ private fun ProfileCard(
     profile: BrowserProfileEntity,
     isActive: Boolean,
     canDelete: Boolean,
+    selectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
     onLaunch: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -230,13 +390,21 @@ private fun ProfileCard(
 
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = if (selectionMode && isSelected) VelaRose.copy(alpha = 0.08f)
+        else MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(
-            width = if (isActive) 1.5.dp else 1.dp,
-            color = if (isActive) accent.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
+            width = if (isActive || (selectionMode && isSelected)) 1.5.dp else 1.dp,
+            color = when {
+                selectionMode && isSelected -> VelaRose.copy(alpha = 0.7f)
+                isActive -> accent.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (selectionMode) Modifier.clickable(onClick = onToggleSelect) else Modifier
+            )
             .testTag("profile_card_${profile.id}")
     ) {
         Column(
@@ -248,6 +416,14 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (selectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.testTag("select_profile_${profile.id}")
+                    )
+                }
+
                 ProfileMonogramBadge(name = profile.name, accentColor = accent, size = 46.dp)
 
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -280,56 +456,58 @@ private fun ProfileCard(
                     )
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.testTag("profile_menu_${profile.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.cd_more_options)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.edit_profile)) },
-                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onEdit()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.duplicate_profile)) },
-                            leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onDuplicate()
-                            }
-                        )
-                        if (canDelete) {
+                if (!selectionMode) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.testTag("profile_menu_${profile.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.cd_more_options)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
                             DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = stringResource(R.string.delete_profile),
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        Icons.Outlined.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                },
+                                text = { Text(stringResource(R.string.edit_profile)) },
+                                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
-                                    onDelete()
+                                    onEdit()
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.duplicate_profile)) },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDuplicate()
+                                }
+                            )
+                            if (canDelete) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(R.string.delete_profile),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDelete()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -374,6 +552,25 @@ private fun ProfileCard(
                         )
                     }
                 }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (profile.ipBasedTimezone) VelaTeal.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        text = if (profile.ipBasedTimezone) {
+                            "TZ: ${profile.resolvedTimezone.ifBlank { "IP Auto" }}"
+                        } else {
+                            "TZ: System"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (profile.ipBasedTimezone) VelaTeal
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             if (profile.proxyServer.isNotBlank()) {
@@ -397,39 +594,41 @@ private fun ProfileCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            if (!selectionMode) {
+                Spacer(modifier = Modifier.height(2.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onEdit,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("edit_profile_${profile.id}")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Configure")
-                }
-                Button(
-                    onClick = onLaunch,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isActive) accent.copy(alpha = 0.2f) else accent,
-                        contentColor = if (isActive) accent else MaterialTheme.colorScheme.background
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("launch_profile_${profile.id}")
-                ) {
-                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isActive) "Open Browser" else "Switch & Open",
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                    OutlinedButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_profile_${profile.id}")
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Configure")
+                    }
+                    Button(
+                        onClick = onLaunch,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isActive) accent.copy(alpha = 0.2f) else accent,
+                            contentColor = if (isActive) accent else MaterialTheme.colorScheme.background
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("launch_profile_${profile.id}")
+                    ) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isActive) "Open Browser" else "Switch & Open",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

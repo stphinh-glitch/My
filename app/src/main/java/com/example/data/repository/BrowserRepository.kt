@@ -1,14 +1,25 @@
 package com.example.data.repository
 
+import com.example.data.local.AccountSecurity
+import com.example.data.local.AccountStatus
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.BrowserDao
 import com.example.data.local.BrowserProfileEntity
 import com.example.data.local.HistoryEntryEntity
 import com.example.data.local.ProfileCookieEntity
+import com.example.data.local.UserAccountEntity
+import com.example.data.model.UserAgentPreset
+import com.example.privacy.ProxyParser
 import kotlinx.coroutines.flow.Flow
+
+sealed interface AccountActionResult {
+    data class Success(val account: UserAccountEntity, val message: String) : AccountActionResult
+    data class Error(val message: String) : AccountActionResult
+}
 
 class BrowserRepository(private val dao: BrowserDao) {
     val profiles: Flow<List<BrowserProfileEntity>> = dao.observeProfiles()
+    val accounts: Flow<List<UserAccountEntity>> = dao.observeAccounts()
 
     fun observeBookmarks(profileId: Long): Flow<List<BookmarkEntity>> =
         dao.observeBookmarks(profileId)
@@ -58,7 +69,6 @@ class BrowserRepository(private val dao: BrowserDao) {
             )
         )
 
-        // Helpful starter bookmarks on Personal profile
         dao.insertBookmark(
             BookmarkEntity(profileId = personalId, title = "DuckDuckGo", url = "https://duckduckgo.com")
         )
@@ -83,6 +93,14 @@ class BrowserRepository(private val dao: BrowserDao) {
             profile.id
         }
 
+    suspend fun updateProfileTimezoneMeta(profileId: Long, timezone: String, ip: String) {
+        dao.updateProfileTimezoneMeta(profileId, timezone.trim(), ip.trim())
+    }
+
+    suspend fun updateProfileIpMeta(profileId: Long, timezone: String, ip: String, acceptLanguage: String) {
+        dao.updateProfileIpMeta(profileId, timezone.trim(), ip.trim(), acceptLanguage.trim())
+    }
+
     suspend fun duplicateProfile(source: BrowserProfileEntity): Long {
         val copy = source.copy(
             id = 0,
@@ -94,29 +112,57 @@ class BrowserRepository(private val dao: BrowserDao) {
         return dao.insertProfile(copy)
     }
 
+    /**
+     * Strict 1-to-1 bulk creator:
+     * Each created profile receives at most ONE User-Agent string (from userAgentList[i] if provided,
+     * otherwise the selected preset) and at most ONE proxy rule (from proxyList[i] if provided).
+     * Multiple UAs or proxies are never combined onto a single profile.
+     */
     suspend fun createBulkProfiles(
         prefix: String,
         count: Int,
-        userAgentPresetId: String,
+        fallbackUserAgentPresetId: String,
+        rotateUserAgentPresets: Boolean = false,
+        userAgentList: List<String>,
         acceptLanguage: String,
-        proxyServer: String,
+        proxyList: List<String>,
+        ipBasedTimezone: Boolean,
         ephemeralSession: Boolean
     ): Int {
         val safeCount = count.coerceIn(2, 20)
         val cleanPrefix = prefix.trim().ifBlank { "Session" }
         val accentHexes = listOf(0xFF2DD4BF, 0xFF38BDF8, 0xFF34D399, 0xFFF59E0B, 0xFFA78BFA, 0xFFFB7185)
+        val rotatablePresets = UserAgentPreset.entries.filter { it != UserAgentPreset.CUSTOM }
         val baseTime = System.currentTimeMillis()
         val existingCount = dao.getProfileCount()
-        for (i in 1..safeCount) {
-            val number = existingCount + i
+        for (i in 0 until safeCount) {
+            val number = existingCount + i + 1
+            val perProfileUa = userAgentList.getOrNull(i)?.trim().orEmpty()
+            val perProfileProxy = ProxyParser.normalizeForStorage(proxyList.getOrNull(i).orEmpty())
+            val presetId = when {
+                perProfileUa.isNotEmpty() -> UserAgentPreset.CUSTOM.id
+                rotateUserAgentPresets && rotatablePresets.isNotEmpty() ->
+                    rotatablePresets[i % rotatablePresets.size].id
+                else -> fallbackUserAgentPresetId
+            }
+
             dao.insertProfile(
                 BrowserProfileEntity(
                     name = "$cleanPrefix $number",
-                    notes = "Isolated profile created in bulk batch.",
+                    notes = buildString {
+                        append("Isolated bulk profile #$number")
+                        if (perProfileProxy.isNotEmpty()) append(" • 1 proxy assigned")
+                        when {
+                            perProfileUa.isNotEmpty() -> append(" • 1 custom UA assigned")
+                            rotateUserAgentPresets -> append(" • ${UserAgentPreset.fromId(presetId).shortLabel} UA")
+                        }
+                    },
                     accentHex = accentHexes[(number - 1) % accentHexes.size],
-                    userAgentPresetId = userAgentPresetId,
+                    userAgentPresetId = presetId,
+                    customUserAgent = perProfileUa,
                     acceptLanguage = acceptLanguage.trim(),
-                    proxyServer = proxyServer.trim(),
+                    proxyServer = perProfileProxy,
+                    ipBasedTimezone = ipBasedTimezone,
                     ephemeralSession = ephemeralSession,
                     blockTrackers = true,
                     blockThirdPartyCookies = true,
@@ -124,7 +170,7 @@ class BrowserRepository(private val dao: BrowserDao) {
                     sendDoNotTrack = true,
                     sendGpc = true,
                     denyDevicePermissions = true,
-                    lastUsedAt = baseTime - (i * 1000L),
+                    lastUsedAt = baseTime - ((i + 1) * 1000L),
                     createdAt = baseTime
                 )
             )
@@ -133,6 +179,10 @@ class BrowserRepository(private val dao: BrowserDao) {
     }
 
     suspend fun deleteProfile(profile: BrowserProfileEntity) = dao.deleteProfile(profile)
+
+    suspend fun deleteProfilesByIds(ids: List<Long>) {
+        if (ids.isNotEmpty()) dao.deleteProfilesByIds(ids)
+    }
 
     suspend fun touchProfile(profileId: Long) = dao.touchProfile(profileId)
 
@@ -193,4 +243,121 @@ class BrowserRepository(private val dao: BrowserDao) {
     }
 
     suspend fun clearCookieSnapshots(profileId: Long) = dao.clearCookiesForProfile(profileId)
+
+    // ----- Local Account & Single-Device Enforcement -----
+
+    suspend fun getAccountById(id: Long): UserAccountEntity? = dao.getAccountById(id)
+
+    suspend fun registerAccount(
+        fullName: String,
+        rawEmail: String,
+        password: String,
+        deviceId: String
+    ): AccountActionResult {
+        val cleanName = fullName.trim()
+        val email = rawEmail.trim().lowercase()
+        if (cleanName.isBlank()) return AccountActionResult.Error("Please enter your full name.")
+        if (!email.contains("@") || !email.contains(".")) {
+            return AccountActionResult.Error("Please enter a valid email address.")
+        }
+        if (password.length < 6) {
+            return AccountActionResult.Error("Password must be at least 6 characters.")
+        }
+        if (dao.getAccountByEmail(email) != null) {
+            return AccountActionResult.Error("An account with this email is already registered.")
+        }
+
+        val isFirstOwner = dao.getAccountCount() == 0
+        val salt = AccountSecurity.generateSalt()
+        val hash = AccountSecurity.hashPassword(password, salt)
+        val now = System.currentTimeMillis()
+        val entity = UserAccountEntity(
+            fullName = cleanName,
+            email = email,
+            passwordHash = hash,
+            passwordSalt = salt,
+            status = if (isFirstOwner) AccountStatus.APPROVED else AccountStatus.PENDING,
+            isAdmin = isFirstOwner,
+            boundDeviceId = deviceId,
+            createdAt = now,
+            lastLoginAt = if (isFirstOwner) now else 0L
+        )
+        val id = dao.insertAccount(entity)
+        val saved = entity.copy(id = id)
+        val msg = if (isFirstOwner) {
+            "Registered as local Admin owner (approved on this device)."
+        } else {
+            "Registration submitted. Waiting for Admin approval."
+        }
+        return AccountActionResult.Success(saved, msg)
+    }
+
+    suspend fun loginAccount(
+        rawEmail: String,
+        password: String,
+        currentDeviceId: String
+    ): AccountActionResult {
+        val email = rawEmail.trim().lowercase()
+        if (email.isBlank() || password.isBlank()) {
+            return AccountActionResult.Error("Enter both email and password.")
+        }
+        val existing = dao.getAccountByEmail(email)
+            ?: return AccountActionResult.Error("No account found for this email.")
+
+        if (!AccountSecurity.verifyPassword(password, existing.passwordSalt, existing.passwordHash)) {
+            return AccountActionResult.Error("Incorrect password.")
+        }
+
+        // Single-device binding check: suspend if another device attempts login
+        if (existing.boundDeviceId.isNotBlank() && existing.boundDeviceId != currentDeviceId) {
+            val suspended = existing.copy(
+                status = AccountStatus.SUSPENDED,
+                suspensionReason = "Multiple device login detected ($currentDeviceId)"
+            )
+            dao.updateAccount(suspended)
+            return AccountActionResult.Error(
+                "Account suspended: multiple device login detected. Contact Telegram: @Kune5987"
+            )
+        }
+
+        return when (existing.status) {
+            AccountStatus.PENDING -> AccountActionResult.Error(
+                "Account is pending Admin approval."
+            )
+            AccountStatus.DECLINED -> AccountActionResult.Error(
+                "Account was declined by Admin. For access contact Telegram: @Kune5987"
+            )
+            AccountStatus.SUSPENDED -> AccountActionResult.Error(
+                "Account suspended (${existing.suspensionReason.ifBlank { "Security lock" }}). Contact Telegram: @Kune5987"
+            )
+            else -> {
+                val updated = existing.copy(
+                    boundDeviceId = existing.boundDeviceId.ifBlank { currentDeviceId },
+                    lastLoginAt = System.currentTimeMillis()
+                )
+                dao.updateAccount(updated)
+                AccountActionResult.Success(updated, "Signed in as ${updated.email}")
+            }
+        }
+    }
+
+    suspend fun updateAccountStatus(
+        accountId: Long,
+        newStatus: String,
+        reason: String = "",
+        clearDeviceBinding: Boolean = false
+    ): Boolean {
+        val account = dao.getAccountById(accountId) ?: return false
+        val updated = account.copy(
+            status = newStatus,
+            suspensionReason = reason,
+            boundDeviceId = if (clearDeviceBinding) "" else account.boundDeviceId
+        )
+        dao.updateAccount(updated)
+        return true
+    }
+
+    suspend fun deleteAccount(accountId: Long) {
+        dao.deleteAccountById(accountId)
+    }
 }

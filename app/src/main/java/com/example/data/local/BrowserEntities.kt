@@ -26,6 +26,9 @@ data class BrowserProfileEntity(
     val safeBrowsingEnabled: Boolean = true,
     val ephemeralSession: Boolean = false,
     val proxyServer: String = "",
+    val ipBasedTimezone: Boolean = false,
+    val resolvedTimezone: String = "",
+    val resolvedIp: String = "",
     val totalTrackersBlocked: Int = 0,
     val lastUsedAt: Long = System.currentTimeMillis(),
     val createdAt: Long = System.currentTimeMillis()
@@ -102,3 +105,28 @@ data class ProfileCookieEntity(
     val cookieHeader: String,
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "user_accounts",
+    indices = [Index(value = ["email"], unique = true)]
+)
+data class UserAccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val fullName: String,
+    val email: String,
+    val passwordHash: String,
+    val passwordSalt: String,
+    val status: String = AccountStatus.PENDING,
+    val isAdmin: Boolean = false,
+    val boundDeviceId: String = "",
+    val suspensionReason: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val lastLoginAt: Long = 0L
+)
+
+object AccountStatus {
+    const val PENDING = "PENDING"
+    const val APPROVED = "APPROVED"
+    const val DECLINED = "DECLINED"
+    const val SUSPENDED = "SUSPENDED"
+}

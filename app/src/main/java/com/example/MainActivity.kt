@@ -1,7 +1,6 @@
 package com.example
 
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -17,15 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,30 +39,50 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.cloud.CloudAccountState
+import com.example.data.local.AccountSecurity
+import com.example.data.local.AccountStatus
 import com.example.data.model.AppDestination
-import com.example.ui.screens.AccessGateScreen
-import com.example.ui.screens.AccessGateStore
+import com.example.ui.auth.attemptAutoSignIn
+import com.example.ui.auth.signOutUser
 import com.example.ui.screens.BrowserScreen
+import com.example.ui.screens.CloudAccountStatusGateScreen
+import com.example.ui.screens.CloudSignInScreen
+import com.example.ui.screens.ProfileAccountScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.ShieldScreen
-import com.example.ui.screens.VaultScreen
 import com.example.ui.theme.VelaBrowserTheme
 import com.example.viewmodel.BrowserViewModel
+import com.example.viewmodel.CloudAccountViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: BrowserViewModel by viewModels()
+    private val browserViewModel: BrowserViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,21 +92,127 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             VelaBrowserTheme(darkTheme = true) {
-                var isUnlocked by remember { mutableStateOf(AccessGateStore.isUnlocked(this)) }
-                if (isUnlocked) {
-                    VelaBrowserApp(viewModel = viewModel)
-                } else {
-                    AccessGateScreen(
-                        onUnlocked = {
-                            AccessGateStore.markUnlocked(this)
-                            isUnlocked = true
-                        },
-                        onDeniedExit = {
-                            Toast.makeText(this, "Invalid access code", Toast.LENGTH_SHORT).show()
-                            finishAffinity()
-                        }
-                    )
+                AuthenticatedAppRoot(browserViewModel = browserViewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val deviceId = remember(context) { AccountSecurity.getDeviceId(context) }
+
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    authError = null
+                    currentUser = Firebase.auth.currentUser
+                },
+                onUnauthenticated = { /* Interactive button remains visible */ },
+                scope = scope
+            )
+        }
+    }
+
+    val user = currentUser
+    if (user == null) {
+        CloudSignInScreen(
+            deviceId = deviceId,
+            errorMessage = authError,
+            onAuthSuccess = {
+                authError = null
+                currentUser = Firebase.auth.currentUser
+            },
+            onAuthError = { msg -> authError = msg }
+        )
+    } else {
+        val uid = user.uid
+        key(uid) {
+            val cloudViewModel: CloudAccountViewModel = viewModel(
+                key = uid,
+                factory = viewModelFactory {
+                    initializer { CloudAccountViewModel.build(context, uid) }
                 }
+            )
+            val accountState by cloudViewModel.myAccountState.collectAsStateWithLifecycle()
+            val isBootstrapping by cloudViewModel.isBootstrapping.collectAsStateWithLifecycle()
+            val bootstrapError by cloudViewModel.bootstrapError.collectAsStateWithLifecycle()
+            val isWorking by cloudViewModel.isWorking.collectAsStateWithLifecycle()
+            val actionMessage by cloudViewModel.actionMessage.collectAsStateWithLifecycle()
+            val actionError by cloudViewModel.actionError.collectAsStateWithLifecycle()
+
+            val handleSignOut: () -> Unit = {
+                signOutUser(
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onComplete = { currentUser = null }
+                )
+            }
+
+            val readyAccount = (accountState as? CloudAccountState.Ready)?.account
+            var approvalNowMs by remember(readyAccount?.statusExpiresAt) {
+                mutableLongStateOf(System.currentTimeMillis())
+            }
+            val isApprovalExpired = !cloudViewModel.isAdmin &&
+                readyAccount?.status == AccountStatus.APPROVED &&
+                readyAccount.isStatusExpired(approvalNowMs)
+
+            LaunchedEffect(readyAccount?.status, readyAccount?.statusExpiresAt, cloudViewModel.isAdmin) {
+                val exp = readyAccount?.expiryMillis() ?: return@LaunchedEffect
+                if (cloudViewModel.isAdmin || readyAccount.status != AccountStatus.APPROVED) return@LaunchedEffect
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    approvalNowMs = now
+                    val remaining = exp - now
+                    if (remaining <= 0L) {
+                        cloudViewModel.syncAccountAndDevice()
+                        break
+                    }
+                    delay(remaining.coerceAtMost(30_000L))
+                }
+            }
+
+            val isApproved = (readyAccount?.status == AccountStatus.APPROVED && !isApprovalExpired) || cloudViewModel.isAdmin
+
+            if (isApproved && (readyAccount != null || cloudViewModel.isAdmin)) {
+                VelaBrowserApp(
+                    browserViewModel = browserViewModel,
+                    cloudViewModel = cloudViewModel,
+                    deviceId = deviceId,
+                    onSignOut = handleSignOut
+                )
+            } else {
+                val combinedError = actionError
+                    ?: bootstrapError
+                    ?: (accountState as? CloudAccountState.Error)?.message
+                CloudAccountStatusGateScreen(
+                    account = readyAccount,
+                    deviceId = deviceId,
+                    isLoading = isBootstrapping || accountState is CloudAccountState.Loading,
+                    isWorking = isWorking,
+                    errorMessage = combinedError,
+                    infoMessage = actionMessage,
+                    onRetrySync = cloudViewModel::syncAccountAndDevice,
+                    onRedeemKey = cloudViewModel::redeemAccessKey,
+                    onSignOut = handleSignOut
+                )
             }
         }
     }
@@ -103,27 +227,45 @@ private data class NavItem(
 )
 
 @Composable
-private fun VelaBrowserApp(viewModel: BrowserViewModel) {
-    val profiles by viewModel.profiles.collectAsStateWithLifecycle()
-    val activeProfileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
-    val activeDestination by viewModel.activeDestination.collectAsStateWithLifecycle()
-    val tabsByProfile by viewModel.tabsByProfile.collectAsStateWithLifecycle()
-    val activeTabIdByProfile by viewModel.activeTabIdByProfile.collectAsStateWithLifecycle()
-    val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
-    val history by viewModel.history.collectAsStateWithLifecycle()
-    val blockedLog by viewModel.blockedLog.collectAsStateWithLifecycle()
-    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
-    val isSwitchingProfile by viewModel.isSwitchingProfile.collectAsStateWithLifecycle()
-    val pendingLoadUrl by viewModel.pendingLoadUrl.collectAsStateWithLifecycle()
-    val sessionNonce by viewModel.sessionNonce.collectAsStateWithLifecycle()
-    val connectionCheckState by viewModel.connectionCheckState.collectAsStateWithLifecycle()
+private fun VelaBrowserApp(
+    browserViewModel: BrowserViewModel,
+    cloudViewModel: CloudAccountViewModel,
+    deviceId: String,
+    onSignOut: () -> Unit
+) {
+    val profiles by browserViewModel.profiles.collectAsStateWithLifecycle()
+    val activeProfileId by browserViewModel.activeProfileId.collectAsStateWithLifecycle()
+    val activeDestination by browserViewModel.activeDestination.collectAsStateWithLifecycle()
+    val tabsByProfile by browserViewModel.tabsByProfile.collectAsStateWithLifecycle()
+    val activeTabIdByProfile by browserViewModel.activeTabIdByProfile.collectAsStateWithLifecycle()
+    val bookmarks by browserViewModel.bookmarks.collectAsStateWithLifecycle()
+    val history by browserViewModel.history.collectAsStateWithLifecycle()
+    val blockedLog by browserViewModel.blockedLog.collectAsStateWithLifecycle()
+    val snackbarMessage by browserViewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val isSwitchingProfile by browserViewModel.isSwitchingProfile.collectAsStateWithLifecycle()
+    val pendingLoadUrl by browserViewModel.pendingLoadUrl.collectAsStateWithLifecycle()
+    val sessionNonce by browserViewModel.sessionNonce.collectAsStateWithLifecycle()
+    val connectionCheckState by browserViewModel.connectionCheckState.collectAsStateWithLifecycle()
+
+    val accountState by cloudViewModel.myAccountState.collectAsStateWithLifecycle()
+    val cloudAccounts by cloudViewModel.allAccounts.collectAsStateWithLifecycle()
+    val accessKeys by cloudViewModel.accessKeys.collectAsStateWithLifecycle()
+    val isWorking by cloudViewModel.isWorking.collectAsStateWithLifecycle()
+    val cloudMessage by cloudViewModel.actionMessage.collectAsStateWithLifecycle()
+    val cloudError by cloudViewModel.actionError.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
-        viewModel.clearSnackbar()
+        browserViewModel.clearSnackbar()
+    }
+
+    LaunchedEffect(cloudMessage, cloudError) {
+        val msg = cloudMessage ?: cloudError ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        cloudViewModel.clearNotices()
     }
 
     val activeProfile = remember(profiles, activeProfileId) {
@@ -137,9 +279,8 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
         profileTabs.firstOrNull { it.id == selectedId } ?: profileTabs.firstOrNull()
     }
 
-    // Back navigation returns from secondary screens to Browser home
     BackHandler(enabled = activeDestination != AppDestination.BROWSER) {
-        viewModel.navigateTo(AppDestination.BROWSER)
+        browserViewModel.navigateTo(AppDestination.BROWSER)
     }
 
     val navItems = remember {
@@ -153,7 +294,7 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
             ),
             NavItem(
                 destination = AppDestination.PROFILES,
-                labelRes = R.string.nav_profiles,
+                labelRes = R.string.nav_sessions,
                 selectedIcon = Icons.Rounded.Groups,
                 unselectedIcon = Icons.Outlined.Groups,
                 testTag = "nav_profiles"
@@ -166,11 +307,11 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
                 testTag = "nav_shield"
             ),
             NavItem(
-                destination = AppDestination.VAULT,
-                labelRes = R.string.nav_vault,
-                selectedIcon = Icons.Rounded.FolderCopy,
-                unselectedIcon = Icons.Outlined.FolderCopy,
-                testTag = "nav_vault"
+                destination = AppDestination.PROFILE,
+                labelRes = R.string.nav_profile_account,
+                selectedIcon = Icons.Rounded.Person,
+                unselectedIcon = Icons.Outlined.PersonOutline,
+                testTag = "nav_profile"
             )
         )
     }
@@ -193,14 +334,14 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
                             val selected = activeDestination == item.destination
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { viewModel.navigateTo(item.destination) },
+                                onClick = { browserViewModel.navigateTo(item.destination) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = { Text(stringResource(item.labelRes), maxLines = 1) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -229,14 +370,14 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
                             val selected = activeDestination == item.destination
                             NavigationRailItem(
                                 selected = selected,
-                                onClick = { viewModel.navigateTo(item.destination) },
+                                onClick = { browserViewModel.navigateTo(item.destination) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = stringResource(item.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(item.labelRes)) },
+                                label = { Text(stringResource(item.labelRes), maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -258,55 +399,68 @@ private fun VelaBrowserApp(viewModel: BrowserViewModel) {
                             currentTab = currentTab,
                             profileTabs = profileTabs,
                             bookmarks = bookmarks,
-                            defaultUserAgent = viewModel.defaultUserAgent,
+                            defaultUserAgent = browserViewModel.defaultUserAgent,
                             sessionNonce = sessionNonce,
                             pendingLoadUrl = pendingLoadUrl,
-                            onConsumePendingLoad = viewModel::consumePendingLoadUrl,
-                            onAttachWebView = viewModel::attachWebView,
-                            onSubmitUrl = viewModel::submitUrlOrQuery,
-                            onPageStarted = viewModel::onPageStarted,
-                            onPageProgress = viewModel::onPageProgress,
-                            onPageFinished = viewModel::onPageFinished,
-                            onTrackerBlocked = viewModel::onTrackerBlocked,
-                            onGoHome = viewModel::goHome,
-                            onCreateNewTab = { viewModel.createNewTab() },
-                            onSelectTab = viewModel::selectTab,
-                            onCloseTab = viewModel::closeTab,
-                            onToggleBookmark = viewModel::toggleBookmarkCurrentPage,
-                            onSwitchProfile = { viewModel.switchProfile(it, openBrowser = true) },
-                            onNavigateDestination = viewModel::navigateTo
+                            onConsumePendingLoad = browserViewModel::consumePendingLoadUrl,
+                            onAttachWebView = browserViewModel::attachWebView,
+                            onSubmitUrl = browserViewModel::submitUrlOrQuery,
+                            onPageStarted = browserViewModel::onPageStarted,
+                            onPageProgress = browserViewModel::onPageProgress,
+                            onPageFinished = browserViewModel::onPageFinished,
+                            onTrackerBlocked = browserViewModel::onTrackerBlocked,
+                            onGoHome = browserViewModel::goHome,
+                            onCreateNewTab = { browserViewModel.createNewTab() },
+                            onSelectTab = browserViewModel::selectTab,
+                            onCloseTab = browserViewModel::closeTab,
+                            onToggleBookmark = browserViewModel::toggleBookmarkCurrentPage,
+                            onSwitchProfile = { browserViewModel.switchProfile(it, openBrowser = true) },
+                            onNavigateDestination = browserViewModel::navigateTo
                         )
 
                         AppDestination.PROFILES -> ProfilesScreen(
                             profiles = profiles,
                             activeProfileId = activeProfile?.id,
-                            onSwitchProfile = { viewModel.switchProfile(it, openBrowser = true) },
-                            onSaveProfile = viewModel::saveProfile,
-                            onDuplicateProfile = viewModel::duplicateProfile,
-                            onDeleteProfile = viewModel::deleteProfile,
-                            onBulkCreateProfiles = viewModel::bulkCreateProfiles
+                            onSwitchProfile = { browserViewModel.switchProfile(it, openBrowser = true) },
+                            onSaveProfile = browserViewModel::saveProfile,
+                            onDuplicateProfile = browserViewModel::duplicateProfile,
+                            onDeleteProfile = browserViewModel::deleteProfile,
+                            onBulkCreateProfiles = browserViewModel::bulkCreateProfiles,
+                            onBulkDeleteProfiles = browserViewModel::bulkDeleteProfiles
                         )
 
                         AppDestination.SHIELD -> ShieldScreen(
                             activeProfile = activeProfile,
                             blockedLog = blockedLog,
                             connectionCheckState = connectionCheckState,
-                            buildDiagnostics = viewModel::buildExposureDiagnostics,
-                            onUpdateProfile = viewModel::updateActiveProfileSetting,
-                            onCheckConnection = viewModel::checkConnectionInfo,
-                            onApplySuggestedLanguage = viewModel::applySuggestedLanguage,
-                            onClearBlockedLog = viewModel::clearBlockedLog,
-                            onCopiedNotice = viewModel::showNotice
+                            buildDiagnostics = browserViewModel::buildExposureDiagnostics,
+                            onUpdateProfile = browserViewModel::updateActiveProfileSetting,
+                            onCheckConnection = { browserViewModel.checkConnectionInfo(isManualRefresh = true) },
+                            onApplySuggestedLanguage = browserViewModel::applySuggestedLanguage,
+                            onClearBlockedLog = browserViewModel::clearBlockedLog,
+                            onCopiedNotice = browserViewModel::showNotice
                         )
 
-                        AppDestination.VAULT -> VaultScreen(
+                        AppDestination.PROFILE -> ProfileAccountScreen(
+                            deviceId = deviceId,
+                            currentAccount = (accountState as? CloudAccountState.Ready)?.account,
+                            isAdmin = cloudViewModel.isAdmin,
+                            allAccounts = cloudAccounts,
+                            accessKeys = accessKeys,
+                            isWorking = isWorking,
                             activeProfile = activeProfile,
                             bookmarks = bookmarks,
                             history = history,
-                            onOpenUrl = viewModel::submitUrlOrQuery,
-                            onDeleteBookmark = viewModel::deleteBookmark,
-                            onDeleteHistory = viewModel::deleteHistoryEntry,
-                            onWipeSession = viewModel::wipeActiveProfileSession
+                            onSignOut = onSignOut,
+                            onAdminUpdateStatus = cloudViewModel::adminSetStatus,
+                            onAdminDeleteAccount = cloudViewModel::adminDeleteAccount,
+                            onAdminGenerateKeys = cloudViewModel::adminGenerateKeys,
+                            onAdminDeleteKey = cloudViewModel::adminDeleteKey,
+                            onNotice = browserViewModel::showNotice,
+                            onOpenUrl = browserViewModel::submitUrlOrQuery,
+                            onDeleteBookmark = browserViewModel::deleteBookmark,
+                            onDeleteHistory = browserViewModel::deleteHistoryEntry,
+                            onWipeSession = browserViewModel::wipeActiveProfileSession
                         )
                     }
 

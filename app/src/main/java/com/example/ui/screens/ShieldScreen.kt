@@ -491,14 +491,14 @@ private fun ConnectionTimezoneCard(
             when (state) {
                 ConnectionCheckState.Idle -> {
                     Text(
-                        text = "Tap Check to compare your current public IP region/timezone against your Android OS timezone (read-only lookup via ipwho.is).",
+                        text = "Tap Check to verify your IP, region timezone, and country language through the active profile's proxy (or direct if none).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 ConnectionCheckState.Loading -> {
                     Text(
-                        text = "Checking current IP and region timezone...",
+                        text = "Checking IP, timezone, and country language...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -507,18 +507,22 @@ private fun ConnectionTimezoneCard(
                     Text(
                         text = state.message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = VelaAmber
+                        color = VelaRose
                     )
                 }
                 is ConnectionCheckState.Success -> {
                     val info = state.info
                     val tzColor = if (info.timezoneMatchesDevice) VelaTeal else VelaAmber
+                    val routeLabel = if (info.viaProxyLabel.isNotBlank()) "Proxy: ${info.viaProxyLabel}" else "Direct"
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
                                 text = info.ip,
                                 style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
@@ -538,6 +542,15 @@ private fun ConnectionTimezoneCard(
                         StatusPill(
                             text = if (info.timezoneMatchesDevice) "TZ MATCH" else "TZ DIFF",
                             color = tzColor
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StatusPill(
+                            text = routeLabel,
+                            color = if (info.viaProxyLabel.isNotBlank()) VelaCyan else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Surface(
@@ -560,7 +573,12 @@ private fun ConnectionTimezoneCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Note: Normal Android apps cannot modify OS timezone or spoof WebView JS Intl timezone automatically.",
+                                text = "Country Language: ${info.countryLanguageLabel} (${info.suggestedAcceptLanguage}) — saved profile unchanged on refresh",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = VelaTeal
+                            )
+                            Text(
+                                text = "Note: Normal Android apps cannot modify OS timezone or spoof WebView JS Intl timezone/language automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -572,7 +590,7 @@ private fun ConnectionTimezoneCard(
                             .fillMaxWidth()
                             .testTag("apply_region_language_button")
                     ) {
-                        Text("Apply Region Header: ${info.suggestedAcceptLanguage}")
+                        Text("Apply Country Language: ${info.suggestedAcceptLanguage}")
                     }
                     if (!info.timezoneMatchesDevice) {
                         val settingsContext = LocalContext.current
