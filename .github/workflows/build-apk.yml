@@ -24,19 +24,35 @@ jobs:
 
       - name: Configure Android SDK (pre-installed)
         run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "$SDK_ROOT" ]; then
-            echo "Android SDK directory not found at $SDK_ROOT"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            for candidate in /usr/local/lib/android/sdk /opt/android/sdk; do
+              if [ -d "$candidate" ]; then
+                SDK_ROOT="$candidate"
+                break
+              fi
+            done
+          fi
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory not found."
             exit 1
           fi
+          echo "Using ANDROID_SDK_ROOT=$SDK_ROOT"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           if [ -d "$SDK_ROOT/cmdline-tools/latest/bin" ]; then
             echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
             export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$PATH"
+          else
+            FOUND_CMDTOOLS="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 2 -type d -name bin 2>/dev/null | head -n 1 || true)"
+            if [ -n "$FOUND_CMDTOOLS" ]; then
+              echo "$FOUND_CMDTOOLS" >> "$GITHUB_PATH"
+              export PATH="$FOUND_CMDTOOLS:$PATH"
+            fi
           fi
           if [ -d "$SDK_ROOT/platform-tools" ]; then
             echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+            export PATH="$SDK_ROOT/platform-tools:$PATH"
           fi
           if command -v sdkmanager >/dev/null 2>&1; then
             yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
@@ -53,9 +69,30 @@ jobs:
       - name: Verify Firebase config
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo "::error::app/google-services.json is missing from the repository. Sync/push the project from AI Studio (or add app/google-services.json) so default_web_client_id is generated."
+            echo "::error::app/google-services.json is missing from the repository. Sync/push the project from AI Studio so default_web_client_id is generated."
             exit 1
           fi
+          python3 - <<'PY'
+          import json, sys, xml.etree.ElementTree as ET
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          project_id = data.get("project_info", {}).get("project_id", "")
+          clients = data.get("client", [])
+          matched = [c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.aistudio.velabrowser.kqxmtz"]
+          if not project_id or not matched:
+              sys.exit("app/google-services.json does not match com.aistudio.velabrowser.kqxmtz")
+          has_web = any(o.get("client_type") == 3 for o in matched[0].get("oauth_client", []))
+          if not has_web:
+              sys.exit("app/google-services.json is missing client_type=3 Web OAuth client for default_web_client_id")
+          tree = ET.parse("app/src/main/res/values/firebase_applet_config.xml")
+          db_id = ""
+          for elem in tree.getroot().findall("string"):
+              if elem.attrib.get("name") == "firestore_database_id":
+                  db_id = (elem.text or "").strip()
+          if not db_id:
+              sys.exit("firestore_database_id missing in app/src/main/res/values/firebase_applet_config.xml")
+          print(f"Firebase config verified: project_id={project_id}, database_id={db_id}, web_oauth=present")
+          PY
 
       - name: Ensure debug keystore exists
         run: |
