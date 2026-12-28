@@ -107,14 +107,25 @@ jobs:
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
               echo "Restoring debug.keystore from debug.keystore.base64..."
-              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
+              tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore || {
+                echo "::error::Failed to base64-decode debug.keystore.base64 from repo."
+                rm -f debug.keystore
+                exit 1
+              }
             elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-              echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret..."
-              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
+              echo "Restoring debug.keystore from DEBUG_KEYSTORE_BASE64 secret (chars: ${#DEBUG_KEYSTORE_BASE64})..."
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > debug.keystore || {
+                echo "::error::DEBUG_KEYSTORE_BASE64 secret is set but failed to base64-decode. Re-copy only the single base64 line without quotes/backticks."
+                rm -f debug.keystore
+                exit 1
+              }
+            else
+              echo "debug.keystore.base64 in repo: $( [ -f debug.keystore.base64 ] && echo yes || echo no )"
+              echo "DEBUG_KEYSTORE_BASE64 secret set: no"
             fi
           fi
           if [ ! -s debug.keystore ]; then
-            echo "::error::debug.keystore is missing (debug.keystore.base64 not found in repo or DEBUG_KEYSTORE_BASE64 secret). Refusing to generate a random keystore because Google Sign-In requires the exact registered SHA-1."
+            echo "::error::debug.keystore is missing. Add Repository Secret (NOT Variable/Environment) named DEBUG_KEYSTORE_BASE64, or create debug.keystore.base64 in repo root."
             exit 1
           fi
           ACTUAL_SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F'SHA1: ' '/SHA1:/{print $2; exit}' | tr -d ': \r\n' | tr '[:upper:]' '[:lower:]')"
