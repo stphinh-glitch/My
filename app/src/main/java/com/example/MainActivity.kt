@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.cloud.ADMIN_EMAIL
 import com.example.data.cloud.CloudAccountState
 import com.example.data.local.AccountSecurity
 import com.example.data.local.AccountStatus
@@ -113,15 +114,6 @@ private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val deviceId = remember(context) { AccountSecurity.getDeviceId(context) }
-    val integrityStatus = remember(context) { AppIntegrityGuard.evaluate(context) }
-
-    if (integrityStatus is IntegrityStatus.Compromised) {
-        IntegrityBlockedScreen(
-            title = integrityStatus.title,
-            reason = integrityStatus.reason
-        )
-        return
-    }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var authError by remember { mutableStateOf<String?>(null) }
@@ -150,6 +142,22 @@ private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
     }
 
     val user = currentUser
+    val isVerifiedAdmin = user != null &&
+        user.isEmailVerified &&
+        user.email.equals(ADMIN_EMAIL, ignoreCase = true)
+    val integrityStatus = remember(context, isVerifiedAdmin, user != null) {
+        if (user == null || isVerifiedAdmin) IntegrityStatus.Verified
+        else AppIntegrityGuard.evaluate(context)
+    }
+
+    if (integrityStatus is IntegrityStatus.Compromised) {
+        IntegrityBlockedScreen(
+            title = integrityStatus.title,
+            reason = integrityStatus.reason
+        )
+        return
+    }
+
     if (user == null) {
         CloudSignInScreen(
             deviceId = deviceId,
