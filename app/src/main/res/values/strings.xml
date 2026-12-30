@@ -6,19 +6,18 @@
     <string name="nav_shield">Shield</string>
     <string name="nav_vault">Vault</string>
     <string name="nav_profile_account">Profile</string>
-    <string name="access_contact_banner">For access contact Telegram: @Kune5987</string>
+    <string name="access_contact_banner">Visit velabrowser.site.je</string>
     <string name="profile_account_title">Profile</string>
     <string name="profile_account_subtitle">Cloud account sync, Admin approval, single-use keys, and session data.</string>
     <string name="access_gate_subtitle">Enter a valid access key to unlock Vela Browser on this device.</string>
     <string name="access_code_label">Access Key</string>
     <string name="access_unlock_button">Unlock App</string>
 
-    <string name="hero_badge">CHROMIUM WEBVIEW ENGINE</string>
-    <string name="hero_title">Private by default. Isolated by profile.</string>
+    <string name="hero_badge">PRIVATE MULTI-PROFILE BROWSER</string>
+    <string name="hero_title">Private by default. Separate by profile.</string>
     <string name="hero_subtitle">Switch sessions cleanly with per-profile cookies, tracker blocking, and privacy controls.</string>
     <string name="search_or_url_hint">Search DuckDuckGo or enter URL</string>
     <string name="new_tab_title">New Tab</string>
-    <string name="quick_launch_label">Quick Launch</string>
     <string name="active_profile_label">Active Profile</string>
     <string name="trackers_blocked_label">Trackers Blocked</string>
     <string name="shields_active_label">Shields On</string>
@@ -35,16 +34,14 @@
     <string name="ephemeral_badge">EPHEMERAL</string>
     <string name="search_profiles_hint">Filter profiles...</string>
     <string name="empty_profiles_title">No matching profiles</string>
-    <string name="empty_profiles_tip">Create a fresh isolated profile or clear your filter.</string>
+    <string name="empty_profiles_tip">Create a fresh profile or clear your filter.</string>
 
     <string name="shield_title">Privacy Shield</string>
-    <string name="shield_subtitle">Live protection controls and transparent WebView diagnostics.</string>
+    <string name="shield_subtitle">Live protection controls and real-time privacy diagnostics.</string>
     <string name="diagnostics_title">Exposure Audit</string>
     <string name="diagnostics_subtitle">Read-only view of what websites can currently inspect.</string>
     <string name="recent_blocked_title">Blocked Trackers Log</string>
     <string name="empty_blocked_tip">No tracker requests blocked in this session yet.</string>
-    <string name="scope_notice_title">Engine &amp; Scope Note</string>
-    <string name="scope_notice_body">Vela uses Android\'s built-in Chromium WebView engine for legitimate privacy, profile isolation, and tracker blocking. It does not patch C++ Chromium binaries or inject stealth anti-fraud evasion scripts.</string>
 
     <string name="vault_title">Vault</string>
     <string name="vault_subtitle">Bookmarks, history, and one-tap session cleanup for the active profile.</string>

@@ -44,6 +44,15 @@ interface BrowserDao {
     @Query("UPDATE browser_profiles SET resolvedTimezone = :timezone, resolvedIp = :ip, acceptLanguage = :acceptLanguage WHERE id = :profileId")
     suspend fun updateProfileIpMeta(profileId: Long, timezone: String, ip: String, acceptLanguage: String)
 
+    @Query("UPDATE browser_profiles SET ipBasedTimezone = :ipBasedTimezone, resolvedTimezone = :timezone, resolvedIp = :ip, acceptLanguage = :acceptLanguage WHERE id = :profileId")
+    suspend fun updateProfileTimezoneAndIp(
+        profileId: Long,
+        ipBasedTimezone: Boolean,
+        timezone: String,
+        ip: String,
+        acceptLanguage: String
+    )
+
     // Bookmarks
     @Query("SELECT * FROM bookmarks WHERE profileId = :profileId ORDER BY createdAt DESC")
     fun observeBookmarks(profileId: Long): Flow<List<BookmarkEntity>>

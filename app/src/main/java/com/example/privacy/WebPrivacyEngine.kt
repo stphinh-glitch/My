@@ -30,10 +30,38 @@ object WebPrivacyEngine {
     fun resolveUserAgent(profile: BrowserProfileEntity, defaultUserAgent: String): String {
         val preset = UserAgentPreset.fromId(profile.userAgentPresetId)
         return when (preset) {
-            UserAgentPreset.ANDROID_DEFAULT -> defaultUserAgent
-            UserAgentPreset.CUSTOM -> profile.customUserAgent.trim().ifBlank { defaultUserAgent }
+            UserAgentPreset.ANDROID_DEFAULT -> sanitizeAndroidWebViewUa(defaultUserAgent)
+            UserAgentPreset.CUSTOM -> profile.customUserAgent.trim().ifBlank { sanitizeAndroidWebViewUa(defaultUserAgent) }
             else -> preset.userAgent
         }
+    }
+
+    /**
+     * Removes embedded WebView tokens ("; wv" and "Version/4.0 ") from the real Android
+     * Chromium User-Agent so it matches the device's genuine OS and Chrome version.
+     */
+    fun sanitizeAndroidWebViewUa(rawUa: String): String {
+        if (rawUa.isBlank()) return rawUa
+        return rawUa
+            .replace("; wv)", ")")
+            .replace("; wv;", ";")
+            .replace(Regex("Version/\\d+(?:\\.\\d+)*\\s+"), "")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+
+    fun isUaOsMismatch(profile: BrowserProfileEntity): Boolean {
+        val preset = UserAgentPreset.fromId(profile.userAgentPresetId)
+        if (preset == UserAgentPreset.DESKTOP_CHROME || preset == UserAgentPreset.DESKTOP_FIREFOX) {
+            return true
+        }
+        if (preset == UserAgentPreset.CUSTOM) {
+            val ua = profile.customUserAgent.lowercase()
+            if (ua.isNotBlank() && (ua.contains("windows") || ua.contains("macintosh") || ua.contains("x11;") || ua.contains("firefox/"))) {
+                return true
+            }
+        }
+        return false
     }
 
     fun buildPrivacyHeaders(profile: BrowserProfileEntity): Map<String, String> {

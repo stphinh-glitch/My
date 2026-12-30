@@ -14,7 +14,7 @@ data class BrowserProfileEntity(
     val userAgentPresetId: String = "android_default",
     val customUserAgent: String = "",
     val acceptLanguage: String = "",
-    val homepageUrl: String = "https://duckduckgo.com",
+    val homepageUrl: String = "https://whoer.net",
     val blockTrackers: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
     val sendDoNotTrack: Boolean = true,

@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -83,8 +84,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _activeTabIdByProfile = MutableStateFlow<Map<Long, String>>(emptyMap())
     val activeTabIdByProfile: StateFlow<Map<Long, String>> = _activeTabIdByProfile.asStateFlow()
 
-    private val _blockedLog = MutableStateFlow<List<BlockedRequestEntry>>(emptyList())
-    val blockedLog: StateFlow<List<BlockedRequestEntry>> = _blockedLog.asStateFlow()
+    private val _blockedLogByProfile = MutableStateFlow<Map<Long, List<BlockedRequestEntry>>>(emptyMap())
+    val blockedLog: StateFlow<List<BlockedRequestEntry>> = combine(
+        _activeProfileId,
+        _blockedLogByProfile
+    ) { profileId, logMap ->
+        if (profileId == null) emptyList() else logMap[profileId].orEmpty()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _proxyStatus = MutableStateFlow("Direct connection")
     val proxyStatus: StateFlow<String> = _proxyStatus.asStateFlow()
@@ -103,6 +109,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _connectionCheckState = MutableStateFlow<ConnectionCheckState>(ConnectionCheckState.Idle)
     val connectionCheckState: StateFlow<ConnectionCheckState> = _connectionCheckState.asStateFlow()
+
+    private val _isSyncingTimezones = MutableStateFlow(false)
+    val isSyncingTimezones: StateFlow<Boolean> = _isSyncingTimezones.asStateFlow()
+
+    private val _timezoneSyncProgress = MutableStateFlow<String?>(null)
+    val timezoneSyncProgress: StateFlow<String?> = _timezoneSyncProgress.asStateFlow()
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = _activeProfileId
         .filterNotNull()
@@ -132,8 +144,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (list.isNotEmpty() && (_activeProfileId.value == null || list.none { it.id == _activeProfileId.value })) {
                     val first = list.first()
                     _activeProfileId.value = first.id
-                    ensureTabExists(first.id)
                     _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(first.proxyServer, getApplication())
+                    val firstTab = ensureTabExists(first.id, useDefaultHomepage = true)
+                    if (firstTab.url.isNotBlank()) _pendingLoadUrl.value = firstTab.url
                     if (first.ipBasedTimezone && first.resolvedTimezone.isBlank() || first.acceptLanguage.isBlank()) {
                         checkConnectionInfo(isManualRefresh = false)
                     }
@@ -177,14 +190,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _pendingLoadUrl.value = null
     }
 
-    private fun ensureTabExists(profileId: Long): BrowserTab {
+    private fun defaultHomepageFor(profileId: Long): String {
+        val raw = profiles.value.firstOrNull { it.id == profileId }?.homepageUrl.orEmpty().trim()
+        return if (raw.isNotBlank() && UrlSanitizer.isSafeWebUrl(raw)) raw else "https://whoer.net"
+    }
+
+    private fun ensureTabExists(profileId: Long, useDefaultHomepage: Boolean = false): BrowserTab {
         val existing = _tabsByProfile.value[profileId]
         if (!existing.isNullOrEmpty()) {
             return currentTabFor(profileId) ?: existing.first()
         }
+        val initialUrl = if (useDefaultHomepage) defaultHomepageFor(profileId) else ""
         val tab = BrowserTab(
             id = UUID.randomUUID().toString(),
-            profileId = profileId
+            profileId = profileId,
+            url = initialUrl,
+            title = if (initialUrl.isBlank()) "New Tab" else UrlSanitizer.extractHostDisplay(initialUrl)
         )
         _tabsByProfile.update { it + (profileId to listOf(tab)) }
         _activeTabIdByProfile.update { it + (profileId to tab.id) }
@@ -206,6 +227,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _activeTabIdByProfile.update { it + (targetId to tab.id) }
         if (initialUrl.isNotBlank()) {
             _pendingLoadUrl.value = initialUrl
+        }
+    }
+
+    fun openNewTabInProfile(profileId: Long) {
+        if (_activeProfileId.value == profileId) {
+            createNewTab(profileId)
+            _activeDestination.value = AppDestination.BROWSER
+        } else {
+            switchProfile(targetProfileId = profileId, openBrowser = true, createFreshTab = true)
         }
     }
 
@@ -274,13 +304,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onPageStarted(url: String, canGoBack: Boolean, canGoForward: Boolean) {
+    fun onPageStarted(
+        url: String,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+        ownerProfileId: Long? = null,
+        ownerTabId: String? = null
+    ) {
         val profile = currentActiveProfile() ?: return
-        val tab = ensureTabExists(profile.id)
+        if (ownerProfileId != null && ownerProfileId != profile.id) return
+        if (_isSwitchingProfile.value) return
+        val tabId = ownerTabId ?: ensureTabExists(profile.id).id
         UrlSanitizer.extractOrigin(url)?.let { origin ->
             visitedOriginsByProfile.getOrPut(profile.id) { mutableSetOf() }.add(origin)
         }
-        updateTab(profile.id, tab.id) {
+        updateTab(profile.id, tabId) {
             it.copy(
                 url = url,
                 isLoading = true,
@@ -292,19 +330,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onPageProgress(progress: Int) {
+    fun onPageProgress(
+        progress: Int,
+        ownerProfileId: Long? = null,
+        ownerTabId: String? = null
+    ) {
         val profile = currentActiveProfile() ?: return
-        val tab = ensureTabExists(profile.id)
-        updateTab(profile.id, tab.id) {
+        if (ownerProfileId != null && ownerProfileId != profile.id) return
+        if (_isSwitchingProfile.value) return
+        val tabId = ownerTabId ?: ensureTabExists(profile.id).id
+        updateTab(profile.id, tabId) {
             it.copy(progress = progress, isLoading = progress < 100)
         }
     }
 
-    fun onPageFinished(url: String, title: String, canGoBack: Boolean, canGoForward: Boolean) {
+    fun onPageFinished(
+        url: String,
+        title: String,
+        canGoBack: Boolean,
+        canGoForward: Boolean,
+        ownerProfileId: Long? = null,
+        ownerTabId: String? = null
+    ) {
         val profile = currentActiveProfile() ?: return
-        val tab = ensureTabExists(profile.id)
+        if (ownerProfileId != null && ownerProfileId != profile.id) return
+        if (_isSwitchingProfile.value) return
+        val tabId = ownerTabId ?: ensureTabExists(profile.id).id
         val cleanTitle = title.ifBlank { UrlSanitizer.extractHostDisplay(url) }
-        updateTab(profile.id, tab.id) {
+        updateTab(profile.id, tabId) {
             it.copy(
                 url = url,
                 title = cleanTitle,
@@ -333,11 +386,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onTrackerBlocked(host: String, category: String, pageUrl: String) {
+    fun onTrackerBlocked(
+        host: String,
+        category: String,
+        pageUrl: String,
+        ownerProfileId: Long? = null,
+        ownerTabId: String? = null
+    ) {
         val profile = currentActiveProfile() ?: return
-        val tab = currentTabFor(profile.id)
-        if (tab != null) {
-            updateTab(profile.id, tab.id) { it.copy(blockedCount = it.blockedCount + 1) }
+        if (ownerProfileId != null && ownerProfileId != profile.id) return
+        if (_isSwitchingProfile.value) return
+        val tabId = ownerTabId ?: currentTabFor(profile.id)?.id
+        if (tabId != null) {
+            updateTab(profile.id, tabId) { it.copy(blockedCount = it.blockedCount + 1) }
         }
         val entry = BlockedRequestEntry(
             id = blockIdCounter.getAndIncrement(),
@@ -345,20 +406,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             category = category,
             pageUrl = pageUrl
         )
-        _blockedLog.update { (listOf(entry) + it).take(60) }
+        _blockedLogByProfile.update { map ->
+            val current = map[profile.id].orEmpty()
+            map + (profile.id to (listOf(entry) + current).take(60))
+        }
         viewModelScope.launch(Dispatchers.IO) {
             repository.incrementTrackersBlocked(profile.id, 1)
         }
     }
 
     fun clearBlockedLog() {
-        _blockedLog.value = emptyList()
+        val profileId = _activeProfileId.value ?: return
+        _blockedLogByProfile.update { it - profileId }
     }
 
-    fun switchProfile(targetProfileId: Long, openBrowser: Boolean = true) {
+    fun switchProfile(
+        targetProfileId: Long,
+        openBrowser: Boolean = true,
+        createFreshTab: Boolean = false
+    ) {
         val currentId = _activeProfileId.value
         val target = profiles.value.firstOrNull { it.id == targetProfileId } ?: return
         if (currentId == targetProfileId) {
+            if (createFreshTab) createNewTab(targetProfileId)
             if (openBrowser) _activeDestination.value = AppDestination.BROWSER
             return
         }
@@ -401,7 +471,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
                 _activeProfileId.value = target.id
                 _sessionNonce.update { it + 1L }
-                ensureTabExists(target.id)
+                if (createFreshTab) {
+                    createNewTab(target.id, initialUrl = defaultHomepageFor(target.id))
+                } else {
+                    ensureTabExists(target.id, useDefaultHomepage = true)
+                }
 
                 _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(target.proxyServer, getApplication())
 
@@ -414,7 +488,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 checkConnectionInfo(isManualRefresh = false)
 
                 if (openBrowser) _activeDestination.value = AppDestination.BROWSER
-                _snackbarMessage.value = "Switched to ${target.name} (isolated session)"
+                _snackbarMessage.value = "Switched to ${target.name}"
             } finally {
                 _isSwitchingProfile.value = false
             }
@@ -423,8 +497,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveProfile(profile: BrowserProfileEntity, activateImmediately: Boolean = false) {
         val normalizedProxy = ProxyParser.normalizeForStorage(profile.proxyServer)
+        val previous = profiles.value.firstOrNull { it.id == profile.id }
+        val proxyChanged = previous != null && previous.proxyServer != normalizedProxy
         val cleanProfile = profile.copy(
             proxyServer = normalizedProxy,
+            resolvedIp = if (proxyChanged) "" else profile.resolvedIp,
+            resolvedTimezone = if (proxyChanged) "" else profile.resolvedTimezone,
             lastUsedAt = System.currentTimeMillis()
         )
         viewModelScope.launch {
@@ -480,7 +558,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     ephemeralSession = ephemeralSession
                 )
             }
-            _snackbarMessage.value = "Created $created isolated profiles (1-to-1 UA/Proxy)"
+            _snackbarMessage.value = "Created $created profiles (1-to-1 UA/Proxy)"
         }
     }
 
@@ -549,6 +627,79 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             )
+        }
+    }
+
+    fun setTimezoneViaIpForProfiles(profileIds: Set<Long>? = null) {
+        if (_isSyncingTimezones.value) return
+        viewModelScope.launch {
+            val allProfiles = profiles.value
+            val targets = if (profileIds.isNullOrEmpty()) {
+                allProfiles
+            } else {
+                allProfiles.filter { it.id in profileIds }
+            }
+            if (targets.isEmpty()) {
+                _snackbarMessage.value = "No profiles selected to sync timezone."
+                return@launch
+            }
+
+            _isSyncingTimezones.value = true
+            var succeeded = 0
+            var failed = 0
+            val activeId = _activeProfileId.value
+
+            try {
+                targets.forEachIndexed { index, profile ->
+                    _timezoneSyncProgress.value = "Syncing ${index + 1}/${targets.size}: ${profile.name}..."
+                    val rawProxy = profile.proxyServer.trim()
+                    val parsedProxy = if (rawProxy.isNotEmpty()) ProxyParser.parse(rawProxy) else null
+                    if (rawProxy.isNotEmpty() && parsedProxy == null) {
+                        failed++
+                        return@forEachIndexed
+                    }
+
+                    val result = NetworkDiagnostics.fetchConnectionInfo(parsedProxy)
+                    result.fold(
+                        onSuccess = { info ->
+                            val newLang = info.suggestedAcceptLanguage.ifBlank { profile.acceptLanguage }
+                            withContext(Dispatchers.IO) {
+                                repository.updateProfileTimezoneAndIp(
+                                    profileId = profile.id,
+                                    ipBasedTimezone = true,
+                                    timezone = info.ipTimezone,
+                                    ip = info.ip,
+                                    acceptLanguage = newLang
+                                )
+                            }
+                            if (profile.id == activeId) {
+                                _connectionCheckState.value = ConnectionCheckState.Success(info)
+                                val updated = profile.copy(
+                                    ipBasedTimezone = true,
+                                    resolvedTimezone = info.ipTimezone,
+                                    resolvedIp = info.ip,
+                                    acceptLanguage = newLang
+                                )
+                                webViewRef?.get()?.let { wv ->
+                                    WebPrivacyEngine.applyProfileSettings(wv, updated, defaultUserAgent)
+                                }
+                            }
+                            succeeded++
+                        },
+                        onFailure = {
+                            failed++
+                        }
+                    )
+                }
+
+                _snackbarMessage.value = buildString {
+                    append("Timezone set via IP for $succeeded/${targets.size} profile(s)")
+                    if (failed > 0) append(" ($failed failed — check proxy)")
+                }
+            } finally {
+                _timezoneSyncProgress.value = null
+                _isSyncingTimezones.value = false
+            }
         }
     }
 
@@ -636,6 +787,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             withContext(Dispatchers.IO) { repository.deleteProfile(profile) }
             _tabsByProfile.update { it - profile.id }
             _activeTabIdByProfile.update { it - profile.id }
+            _blockedLogByProfile.update { it - profile.id }
             visitedOriginsByProfile.remove(profile.id)
             _snackbarMessage.value = "Deleted ${profile.name}"
         }
@@ -653,8 +805,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (toDelete.isEmpty()) return
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repository.deleteProfilesByIds(toDelete) }
-            _tabsByProfile.update { it - toDelete.toSet() }
-            _activeTabIdByProfile.update { it - toDelete.toSet() }
+            val deleteSet = toDelete.toSet()
+            _tabsByProfile.update { it - deleteSet }
+            _activeTabIdByProfile.update { it - deleteSet }
+            _blockedLogByProfile.update { it - deleteSet }
             toDelete.forEach { visitedOriginsByProfile.remove(it) }
             val skipped = ids.size - toDelete.size
             _snackbarMessage.value = if (skipped > 0) {
@@ -667,11 +821,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateActiveProfileSetting(transform: (BrowserProfileEntity) -> BrowserProfileEntity) {
         val current = currentActiveProfile() ?: return
-        val updated = transform(current)
+        val rawUpdated = transform(current)
+        val proxyChanged = rawUpdated.proxyServer != current.proxyServer
+        val updated = if (proxyChanged) {
+            rawUpdated.copy(resolvedIp = "", resolvedTimezone = "")
+        } else {
+            rawUpdated
+        }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repository.saveProfile(updated) }
-            if (updated.proxyServer != current.proxyServer) {
+            if (proxyChanged) {
                 _proxyStatus.value = WebPrivacyEngine.applyProxyAndAwait(updated.proxyServer, getApplication())
+                checkConnectionInfo(isManualRefresh = false)
             }
             webViewRef?.get()?.let { wv ->
                 WebPrivacyEngine.applyProfileSettings(wv, updated, defaultUserAgent)
@@ -708,7 +869,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (includeHistory) repository.clearHistory(profile.id)
             }
             visitedOriginsByProfile.remove(profile.id)
-            _blockedLog.value = emptyList()
+            _blockedLogByProfile.update { it - profile.id }
             _sessionNonce.update { it + 1L }
             goHome()
             _snackbarMessage.value = "Wiped ${profile.name} cookies, cache & storage"
@@ -720,13 +881,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewportLabel: String
     ): List<ExposureDiagnosticItem> {
         val resolvedUa = WebPrivacyEngine.resolveUserAgent(profile, defaultUserAgent)
+        val uaMismatch = WebPrivacyEngine.isUaOsMismatch(profile)
         val locale = Locale.getDefault().toLanguageTag()
+        val deviceTz = java.util.TimeZone.getDefault().id
+        val tzMismatch = profile.ipBasedTimezone &&
+            profile.resolvedTimezone.isNotBlank() &&
+            !profile.resolvedTimezone.equals(deviceTz, ignoreCase = true)
         return listOf(
             ExposureDiagnosticItem(
                 label = "User-Agent Header",
                 value = resolvedUa,
-                status = if (profile.userAgentPresetId == "android_default") DiagnosticStatus.STANDARD else DiagnosticStatus.PROTECTED,
-                detail = "Sent on every HTTP request and readable via navigator.userAgent.",
+                status = if (uaMismatch) DiagnosticStatus.CAUTION else DiagnosticStatus.PROTECTED,
+                detail = if (uaMismatch) {
+                    "Warning: Desktop/Firefox UA mismatches this Android device's OS signals (sites like Whoer may flag this as automation). Use the Android Mobile preset for consistency."
+                } else {
+                    "Embedded markers removed so User-Agent stays aligned with standard Android Chrome."
+                },
                 copyable = true
             ),
             ExposureDiagnosticItem(
@@ -758,12 +928,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 detail = "Automatically upgrades http:// requests and blocks mixed active content."
             ),
             ExposureDiagnosticItem(
-                label = "JavaScript Execution",
-                value = if (profile.javaScriptEnabled) "Enabled" else "Disabled (Strict)",
-                status = if (profile.javaScriptEnabled) DiagnosticStatus.STANDARD else DiagnosticStatus.PROTECTED,
-                detail = "Disabling JavaScript prevents client-side API probing on static pages."
-            ),
-            ExposureDiagnosticItem(
                 label = "Accept-Language Header",
                 value = profile.acceptLanguage.trim().ifBlank { "System default ($locale)" },
                 status = if (profile.acceptLanguage.isNotBlank()) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
@@ -771,36 +935,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 copyable = true
             ),
             ExposureDiagnosticItem(
-                label = "Profile Timezone Mode",
-                value = if (profile.ipBasedTimezone) {
-                    "IP-Based (${profile.resolvedTimezone.ifBlank { "Pending detection" }})"
-                } else {
-                    "System (${java.util.TimeZone.getDefault().id})"
-                },
-                status = if (profile.ipBasedTimezone) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
-                detail = if (profile.ipBasedTimezone) {
-                    "Derived from IP lookup${profile.resolvedIp.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""}. Android OS clock remains system-controlled."
-                } else {
-                    "Using Android OS system timezone (${java.util.TimeZone.getDefault().id})."
-                }
-            ),
-            ExposureDiagnosticItem(
-                label = "WebRTC Media Permissions",
-                value = if (profile.denyDevicePermissions) "Camera/Mic/Geo Blocked" else "Prompt Allowed",
-                status = if (profile.denyDevicePermissions) DiagnosticStatus.PROTECTED else DiagnosticStatus.CAUTION,
-                detail = "Blocks capture-permission device enumeration. Full WebRTC UDP IP isolation requires a system VPN."
-            ),
-            ExposureDiagnosticItem(
-                label = "Viewport Metrics",
-                value = viewportLabel,
-                status = DiagnosticStatus.STANDARD,
-                detail = "Current app window dimensions exposed to responsive layouts."
-            ),
-            ExposureDiagnosticItem(
-                label = "Proxy Override",
-                value = _proxyStatus.value,
-                status = if (_proxyStatus.value.startsWith("Proxy active")) DiagnosticStatus.PROTECTED else DiagnosticStatus.STANDARD,
-                detail = "Applied via AndroidX WebKit ProxyController when supported."
+                label = "WebRTC & UDP Leak Control",
+                value = if (profile.denyDevicePermissions) "Camera/Mic/Geo Blocked (UDP needs VPN)" else "Prompt Allowed",
+                status = DiagnosticStatus.CAUTION,
+                detail = "HTTP proxies cannot tunnel UDP STUN/WebRTC packets. Use a system VPN (button above) to eliminate real WebRTC UDP IP leaks."
             )
         )
     }

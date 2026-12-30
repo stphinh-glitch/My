@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.FolderCopy
@@ -49,10 +53,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,11 +78,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.cloud.AccessKeyRecord
 import com.example.data.cloud.CloudAccount
+import com.example.data.cloud.EmergencyNotice
 import com.example.data.cloud.StatusExpiryFormatter
 import com.example.data.local.AccountStatus
 import com.example.data.local.BookmarkEntity
@@ -103,6 +112,7 @@ fun ProfileAccountScreen(
     isAdmin: Boolean,
     allAccounts: List<CloudAccount>,
     accessKeys: List<AccessKeyRecord>,
+    emergencyNotice: EmergencyNotice? = null,
     isWorking: Boolean,
     activeProfile: BrowserProfileEntity?,
     bookmarks: List<BookmarkEntity>,
@@ -112,6 +122,17 @@ fun ProfileAccountScreen(
     onAdminDeleteAccount: (targetUid: String) -> Unit,
     onAdminGenerateKeys: (count: Int) -> Unit,
     onAdminDeleteKey: (code: String) -> Unit,
+    onAdminPublishNotice: (
+        active: Boolean,
+        blocking: Boolean,
+        title: String,
+        message: String,
+        actionLabel: String,
+        actionUrl: String,
+        minVersionCode: Long,
+        latestVersionName: String
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onAdminClearNotice: () -> Unit = {},
     onNotice: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDeleteBookmark: (Long) -> Unit,
@@ -120,7 +141,7 @@ fun ProfileAccountScreen(
 ) {
     val context = LocalContext.current
     var selectedSection by remember { mutableIntStateOf(0) } // 0=Account, 1=Admin, 2=Data
-    var adminSubTab by remember { mutableIntStateOf(0) } // 0=Users, 1=Keys
+    var adminSubTab by remember { mutableIntStateOf(0) } // 0=Users, 1=Keys, 2=Notice
     var showWipeDialog by remember { mutableStateOf(false) }
     var pendingStatusAction by remember { mutableStateOf<PendingAdminStatusAction?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -231,7 +252,12 @@ fun ProfileAccountScreen(
                     }
                 } else {
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             FilterChip(
                                 selected = adminSubTab == 0,
                                 onClick = { adminSubTab = 0 },
@@ -245,6 +271,13 @@ fun ProfileAccountScreen(
                                 label = { Text("Keys (${unusedKeys.size} free)") },
                                 leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                 modifier = Modifier.testTag("admin_subtab_keys")
+                            )
+                            FilterChip(
+                                selected = adminSubTab == 2,
+                                onClick = { adminSubTab = 2 },
+                                label = { Text(if (emergencyNotice?.active == true) "Notice (LIVE)" else "Notice") },
+                                leadingIcon = { Icon(Icons.Rounded.Campaign, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                modifier = Modifier.testTag("admin_subtab_notice")
                             )
                         }
                     }
@@ -299,7 +332,7 @@ fun ProfileAccountScreen(
                                 )
                             }
                         }
-                    } else {
+                    } else if (adminSubTab == 1) {
                         item {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -312,12 +345,12 @@ fun ProfileAccountScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "Single-Use Access Keys (Free Spark Tier)",
+                                        text = "Single-Use Access Keys",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Unused: ${unusedKeys.size} • Used: $usedKeysCount. Each key works ONCE on ONE device — redeemed keys lock permanently in Firestore.",
+                                        text = "Unused: ${unusedKeys.size} • Used: $usedKeysCount. Each key works ONCE on ONE device — redeemed keys lock permanently.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -375,7 +408,7 @@ fun ProfileAccountScreen(
                                 EmptyStatePanel(
                                     icon = Icons.Rounded.Key,
                                     title = "No Access Keys Issued",
-                                    subtitle = "Tap Generate 100 to create random single-use keys stored in Firebase."
+                                    subtitle = "Tap Generate 100 to create random single-use keys for single-device activation."
                                 )
                             }
                         } else {
@@ -389,6 +422,15 @@ fun ProfileAccountScreen(
                                     onDelete = { onAdminDeleteKey(keyRec.code) }
                                 )
                             }
+                        }
+                    } else {
+                        item {
+                            AdminNoticePublisherCard(
+                                current = emergencyNotice,
+                                isWorking = isWorking,
+                                onPublish = onAdminPublishNotice,
+                                onClear = onAdminClearNotice
+                            )
                         }
                     }
                 }
@@ -498,6 +540,208 @@ fun ProfileAccountScreen(
                 onAdminUpdateStatus(targetUid, status, reason, resetDevice, expiresAtMillis)
             }
         )
+    }
+}
+
+@Composable
+private fun AdminNoticePublisherCard(
+    current: EmergencyNotice?,
+    isWorking: Boolean,
+    onPublish: (
+        active: Boolean,
+        blocking: Boolean,
+        title: String,
+        message: String,
+        actionLabel: String,
+        actionUrl: String,
+        minVersionCode: Long,
+        latestVersionName: String
+    ) -> Unit,
+    onClear: () -> Unit
+) {
+    var title by remember(current?.updatedAt) { mutableStateOf(current?.title.orEmpty()) }
+    var message by remember(current?.updatedAt) { mutableStateOf(current?.message.orEmpty()) }
+    var actionLabel by remember(current?.updatedAt) { mutableStateOf(current?.actionLabel.orEmpty()) }
+    var actionUrl by remember(current?.updatedAt) { mutableStateOf(current?.actionUrl.orEmpty()) }
+    var blocking by remember(current?.updatedAt) { mutableStateOf(current?.blocking ?: false) }
+    var minVersionCodeText by remember(current?.updatedAt) {
+        mutableStateOf(
+            current?.minVersionCode?.takeIf { it > 0L }?.toString().orEmpty()
+        )
+    }
+    var latestVersionName by remember(current?.updatedAt) {
+        mutableStateOf(current?.latestVersionName.orEmpty())
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            1.dp,
+            if (current?.active == true) VelaAmber.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Campaign, contentDescription = null, tint = VelaAmber)
+                    Text(
+                        text = "Emergency Notice & Updates",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+                StatusPill(
+                    text = if (current?.active == true) "LIVE" else "OFF",
+                    color = if (current?.active == true) VelaAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Current build: v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE}). Set a higher Min Version Code to block all older APKs and force users to update. Your Admin device is never blocked.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = {
+                    val nextCode = BuildConfig.VERSION_CODE + 1
+                    title = "Update Your App"
+                    message = "Please update Vela Browser from the official website to continue."
+                    actionLabel = "Update Your App"
+                    actionUrl = "https://velabrowser.site.je"
+                    minVersionCodeText = nextCode.toString()
+                    latestVersionName = "$nextCode.0"
+                    blocking = false
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_notice_update_preset_button")
+            ) {
+                Text("Use \"Update App from Website\" Preset")
+            }
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Notice Title") },
+                placeholder = { Text("Update Your App") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("admin_notice_title_input")
+            )
+            OutlinedTextField(
+                value = message,
+                onValueChange = { message = it },
+                label = { Text("Notice Message") },
+                placeholder = { Text("Update app from velabrowser.site.je") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth().testTag("admin_notice_message_input")
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = minVersionCodeText,
+                    onValueChange = { raw -> minVersionCodeText = raw.filter { it.isDigit() }.take(7) },
+                    label = { Text("Min Version Code") },
+                    placeholder = { Text("${BuildConfig.VERSION_CODE + 1}") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("admin_notice_min_version_input")
+                )
+                OutlinedTextField(
+                    value = latestVersionName,
+                    onValueChange = { latestVersionName = it.take(40) },
+                    label = { Text("Latest Version") },
+                    placeholder = { Text("${BuildConfig.VERSION_CODE + 1}.0") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("admin_notice_latest_version_input")
+                )
+            }
+            OutlinedTextField(
+                value = actionLabel,
+                onValueChange = { actionLabel = it },
+                label = { Text("Button Text (Optional)") },
+                placeholder = { Text("Update Your App") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = actionUrl,
+                onValueChange = { actionUrl = it },
+                label = { Text("Website URL (Optional)") },
+                placeholder = { Text("https://velabrowser.site.je") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Force Block All Users", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Locks all regular users regardless of version until cleared",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = blocking,
+                    onCheckedChange = { blocking = it },
+                    modifier = Modifier.testTag("admin_notice_blocking_switch")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = !isWorking && title.isNotBlank() && message.isNotBlank(),
+                    onClick = {
+                        val minCode = minVersionCodeText.toLongOrNull()?.coerceIn(0L, 1_000_000L) ?: 0L
+                        onPublish(
+                            true,
+                            blocking,
+                            title,
+                            message,
+                            actionLabel,
+                            actionUrl,
+                            minCode,
+                            latestVersionName.trim()
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("admin_notice_publish_button")
+                ) {
+                    Text("Send Live Notice")
+                }
+                if (current?.active == true) {
+                    OutlinedButton(
+                        enabled = !isWorking,
+                        onClick = onClear,
+                        modifier = Modifier.testTag("admin_notice_clear_button")
+                    ) {
+                        Text("Clear")
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -25,6 +25,8 @@ class CloudAccountRepository(context: Context) {
     )
     private val accountsCol = db.collection("accounts")
     private val keysCol = db.collection("access_keys")
+    private val deviceLocksCol = db.collection("device_locks")
+    private val emergencyNoticeDoc = db.collection("app_config").document("emergency_notice")
 
     private fun requireUserId(): String =
         Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -62,6 +64,69 @@ class CloudAccountRepository(context: Context) {
                 }
             }
 
+    fun observeEmergencyNotice(): Flow<EmergencyNotice?> =
+        emergencyNoticeDoc
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) null
+                else snap.toObject(EmergencyNotice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+
+    suspend fun adminPublishEmergencyNotice(
+        active: Boolean,
+        blocking: Boolean,
+        title: String,
+        message: String,
+        actionLabel: String,
+        actionUrl: String,
+        minVersionCode: Long = 0L,
+        latestVersionName: String = ""
+    ): Result<Unit> {
+        val user = Firebase.auth.currentUser
+            ?: return Result.failure(IllegalStateException("Not signed in"))
+        if (!isCurrentUserAdmin()) {
+            return Result.failure(IllegalStateException("Admin permission required"))
+        }
+        val cleanUrl = actionUrl.trim()
+        if (cleanUrl.isNotEmpty() && !cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) {
+            return Result.failure(IllegalArgumentException("Action URL must start with https:// or http://"))
+        }
+        return try {
+            val payload = mapOf(
+                "active" to active,
+                "blocking" to blocking,
+                "title" to title.trim().take(100),
+                "message" to message.trim().take(500),
+                "actionLabel" to actionLabel.trim().take(40),
+                "actionUrl" to cleanUrl.take(300),
+                "minVersionCode" to minVersionCode.coerceIn(0L, 1_000_000L),
+                "latestVersionName" to latestVersionName.trim().take(40),
+                "updatedByEmail" to user.email.orEmpty(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            emergencyNoticeDoc.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(handleFirestoreError(e, OperationType.WRITE, "app_config/emergency_notice"))
+        }
+    }
+
+    suspend fun adminClearEmergencyNotice(): Result<Unit> {
+        requireUserId()
+        return adminPublishEmergencyNotice(
+            active = false,
+            blocking = false,
+            title = "",
+            message = "",
+            actionLabel = "",
+            actionUrl = "",
+            minVersionCode = 0L,
+            latestVersionName = ""
+        )
+    }
+
     suspend fun ensureAccountAndCheckDevice(deviceId: String): Result<CloudAccount> {
         val user = Firebase.auth.currentUser
             ?: return Result.failure(IllegalStateException("Not signed in"))
@@ -72,6 +137,32 @@ class CloudAccountRepository(context: Context) {
         val docRef = accountsCol.document(uid)
 
         return try {
+            // Hard one-device = one-account lock (Admin device is exempt)
+            if (!isAdmin && deviceId.isNotBlank()) {
+                val lockRef = deviceLocksCol.document(deviceId)
+                val lockSnap = lockRef.get().await()
+                if (lockSnap.exists()) {
+                    val lockedUid = lockSnap.getString("boundUid").orEmpty()
+                    val lockedEmail = lockSnap.getString("boundEmail").orEmpty()
+                    if (lockedUid.isNotBlank() && lockedUid != uid) {
+                        val maskedEmail = lockedEmail.ifBlank { "another account" }
+                        return Result.failure(
+                            DeviceLockedException(
+                                "This device is permanently locked to $maskedEmail. Visit velabrowser.site.je"
+                            )
+                        )
+                    }
+                } else {
+                    val lockPayload = mapOf(
+                        "deviceId" to deviceId,
+                        "boundUid" to uid,
+                        "boundEmail" to email,
+                        "lockedAt" to FieldValue.serverTimestamp()
+                    )
+                    lockRef.set(lockPayload).await()
+                }
+            }
+
             val snap = docRef.get().await()
             if (!snap.exists()) {
                 val payload = mapOf(
@@ -105,7 +196,7 @@ class CloudAccountRepository(context: Context) {
                 if (!isAdmin && existing.isStatusExpired()) {
                     when (existing.status) {
                         AccountStatus.APPROVED -> {
-                            val expiredReason = "Approval period expired. Contact Telegram: @Kune5987"
+                            val expiredReason = "Approval period expired. Visit velabrowser.site.je"
                             val applied = try {
                                 docRef.update(
                                     mapOf(
@@ -194,6 +285,8 @@ class CloudAccountRepository(context: Context) {
                     )
                 )
             }
+        } catch (e: DeviceLockedException) {
+            Result.failure(e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -216,6 +309,11 @@ class CloudAccountRepository(context: Context) {
                 "lastLoginAt" to FieldValue.serverTimestamp()
             )
             if (resetDevice) {
+                val oldSnap = accountsCol.document(targetUid).get().await()
+                val oldDeviceId = oldSnap.getString("boundDeviceId").orEmpty()
+                if (oldDeviceId.isNotBlank()) {
+                    runCatching { deviceLocksCol.document(oldDeviceId).delete().await() }
+                }
                 updates["boundDeviceId"] = ""
             }
             if (expiresAtMillis != null && expiresAtMillis > 0L) {
@@ -235,7 +333,15 @@ class CloudAccountRepository(context: Context) {
     suspend fun adminDeleteAccount(targetUid: String): Result<Unit> {
         requireUserId()
         return try {
+            val oldSnap = accountsCol.document(targetUid).get().await()
+            val oldDeviceId = oldSnap.getString("boundDeviceId").orEmpty()
             accountsCol.document(targetUid).delete().await()
+            if (oldDeviceId.isNotBlank()) {
+                val lockSnap = runCatching { deviceLocksCol.document(oldDeviceId).get().await() }.getOrNull()
+                if (lockSnap != null && lockSnap.exists() && lockSnap.getString("boundUid") == targetUid) {
+                    runCatching { deviceLocksCol.document(oldDeviceId).delete().await() }
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

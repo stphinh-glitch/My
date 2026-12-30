@@ -54,7 +54,6 @@ import com.example.data.model.DiagnosticStatus
 import com.example.data.model.ExposureDiagnosticItem
 import com.example.data.model.ProfileAccent
 import com.example.ui.components.EmptyStatePanel
-import com.example.ui.components.ScopeNoticeCard
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
@@ -389,10 +388,6 @@ fun ShieldScreen(
                         }
                     }
                 }
-
-                item {
-                    ScopeNoticeCard()
-                }
             }
         }
     }
@@ -578,7 +573,7 @@ private fun ConnectionTimezoneCard(
                                 color = VelaTeal
                             )
                             Text(
-                                text = "Note: Normal Android apps cannot modify OS timezone or spoof WebView JS Intl timezone/language automatically.",
+                                text = "Note: Standard Android apps cannot change OS timezone or language automatically.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -592,20 +587,18 @@ private fun ConnectionTimezoneCard(
                     ) {
                         Text("Apply Country Language: ${info.suggestedAcceptLanguage}")
                     }
-                    if (!info.timezoneMatchesDevice) {
-                        val settingsContext = LocalContext.current
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    settingsContext.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("open_timezone_settings_button")
-                        ) {
-                            Text("Open Android Date & Time Settings")
-                        }
+                    val vpnContext = LocalContext.current
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                vpnContext.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_vpn_settings_button")
+                    ) {
+                        Text("Open Android VPN Settings (WebRTC UDP)")
                     }
                 }
             }

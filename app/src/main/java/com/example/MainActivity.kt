@@ -9,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,14 +67,22 @@ import com.example.data.cloud.CloudAccountState
 import com.example.data.local.AccountSecurity
 import com.example.data.local.AccountStatus
 import com.example.data.model.AppDestination
+import com.example.security.AppIntegrityGuard
+import com.example.security.IntegrityStatus
 import com.example.ui.auth.attemptAutoSignIn
 import com.example.ui.auth.signOutUser
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.CloudAccountStatusGateScreen
 import com.example.ui.screens.CloudSignInScreen
+import com.example.ui.screens.DeviceLockedOutScreen
+import com.example.ui.screens.EmergencyNoticeBlockingScreen
+import com.example.ui.screens.EmergencyNoticeDialog
+import com.example.ui.screens.ForceUpdateScreen
+import com.example.ui.screens.IntegrityBlockedScreen
 import com.example.ui.screens.ProfileAccountScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.ShieldScreen
+import com.example.ui.screens.UpdateAppTopBanner
 import com.example.ui.theme.VelaBrowserTheme
 import com.example.viewmodel.BrowserViewModel
 import com.example.viewmodel.CloudAccountViewModel
@@ -104,6 +113,15 @@ private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val deviceId = remember(context) { AccountSecurity.getDeviceId(context) }
+    val integrityStatus = remember(context) { AppIntegrityGuard.evaluate(context) }
+
+    if (integrityStatus is IntegrityStatus.Compromised) {
+        IntegrityBlockedScreen(
+            title = integrityStatus.title,
+            reason = integrityStatus.reason
+        )
+        return
+    }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var authError by remember { mutableStateOf<String?>(null) }
@@ -157,6 +175,9 @@ private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
             val isWorking by cloudViewModel.isWorking.collectAsStateWithLifecycle()
             val actionMessage by cloudViewModel.actionMessage.collectAsStateWithLifecycle()
             val actionError by cloudViewModel.actionError.collectAsStateWithLifecycle()
+            val deviceLockedMessage by cloudViewModel.deviceLockedMessage.collectAsStateWithLifecycle()
+            val emergencyNotice by cloudViewModel.emergencyNotice.collectAsStateWithLifecycle()
+            var dismissedNoticeKey by remember { mutableStateOf<String?>(null) }
 
             val handleSignOut: () -> Unit = {
                 signOutUser(
@@ -195,27 +216,64 @@ private fun AuthenticatedAppRoot(browserViewModel: BrowserViewModel) {
                 !isApprovalExpired &&
                 isDeviceMatched) || cloudViewModel.isAdmin
 
-            if (isApproved && (readyAccount != null || cloudViewModel.isAdmin)) {
-                VelaBrowserApp(
-                    browserViewModel = browserViewModel,
-                    cloudViewModel = cloudViewModel,
-                    deviceId = deviceId,
-                    onSignOut = handleSignOut
-                )
-            } else {
-                val combinedError = actionError
-                    ?: bootstrapError
-                    ?: (accountState as? CloudAccountState.Error)?.message
-                CloudAccountStatusGateScreen(
-                    account = readyAccount,
-                    deviceId = deviceId,
-                    isLoading = isBootstrapping || accountState is CloudAccountState.Loading,
-                    isWorking = isWorking,
-                    errorMessage = combinedError,
-                    infoMessage = actionMessage,
-                    onRetrySync = cloudViewModel::syncAccountAndDevice,
-                    onRedeemKey = cloudViewModel::redeemAccessKey,
-                    onSignOut = handleSignOut
+            val lockedMsg = deviceLockedMessage
+            val activeNotice = emergencyNotice?.takeIf { it.active }
+            val needsForceUpdate = !cloudViewModel.isAdmin &&
+                activeNotice != null &&
+                activeNotice.minVersionCode > 0L &&
+                BuildConfig.VERSION_CODE.toLong() < activeNotice.minVersionCode
+            val noticeKey = activeNotice?.let {
+                "${it.title}|${it.message}|${it.minVersionCode}|${it.latestVersionName}|${it.updatedAt?.seconds ?: 0L}"
+            }
+
+            when {
+                !cloudViewModel.isAdmin && !lockedMsg.isNullOrBlank() -> {
+                    DeviceLockedOutScreen(
+                        message = lockedMsg,
+                        deviceId = deviceId,
+                        onSignOut = handleSignOut
+                    )
+                }
+                needsForceUpdate && activeNotice != null -> {
+                    ForceUpdateScreen(
+                        currentVersionName = BuildConfig.VERSION_NAME,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        notice = activeNotice
+                    )
+                }
+                !cloudViewModel.isAdmin && activeNotice != null && activeNotice.blocking -> {
+                    EmergencyNoticeBlockingScreen(notice = activeNotice)
+                }
+                isApproved && (readyAccount != null || cloudViewModel.isAdmin) -> {
+                    VelaBrowserApp(
+                        browserViewModel = browserViewModel,
+                        cloudViewModel = cloudViewModel,
+                        deviceId = deviceId,
+                        onSignOut = handleSignOut
+                    )
+                }
+                else -> {
+                    val combinedError = actionError
+                        ?: bootstrapError
+                        ?: (accountState as? CloudAccountState.Error)?.message
+                    CloudAccountStatusGateScreen(
+                        account = readyAccount,
+                        deviceId = deviceId,
+                        isLoading = isBootstrapping || accountState is CloudAccountState.Loading,
+                        isWorking = isWorking,
+                        errorMessage = combinedError,
+                        infoMessage = actionMessage,
+                        onRetrySync = cloudViewModel::syncAccountAndDevice,
+                        onRedeemKey = cloudViewModel::redeemAccessKey,
+                        onSignOut = handleSignOut
+                    )
+                }
+            }
+
+            if (!cloudViewModel.isAdmin && activeNotice != null && !activeNotice.blocking && !needsForceUpdate && noticeKey != dismissedNoticeKey) {
+                EmergencyNoticeDialog(
+                    notice = activeNotice,
+                    onDismiss = { dismissedNoticeKey = noticeKey }
                 )
             }
         }
@@ -250,10 +308,13 @@ private fun VelaBrowserApp(
     val pendingLoadUrl by browserViewModel.pendingLoadUrl.collectAsStateWithLifecycle()
     val sessionNonce by browserViewModel.sessionNonce.collectAsStateWithLifecycle()
     val connectionCheckState by browserViewModel.connectionCheckState.collectAsStateWithLifecycle()
+    val isSyncingTimezones by browserViewModel.isSyncingTimezones.collectAsStateWithLifecycle()
+    val timezoneSyncProgress by browserViewModel.timezoneSyncProgress.collectAsStateWithLifecycle()
 
     val accountState by cloudViewModel.myAccountState.collectAsStateWithLifecycle()
     val cloudAccounts by cloudViewModel.allAccounts.collectAsStateWithLifecycle()
     val accessKeys by cloudViewModel.accessKeys.collectAsStateWithLifecycle()
+    val emergencyNotice by cloudViewModel.emergencyNotice.collectAsStateWithLifecycle()
     val isWorking by cloudViewModel.isWorking.collectAsStateWithLifecycle()
     val cloudMessage by cloudViewModel.actionMessage.collectAsStateWithLifecycle()
     val cloudError by cloudViewModel.actionError.collectAsStateWithLifecycle()
@@ -395,14 +456,25 @@ private fun VelaBrowserApp(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    when (activeDestination) {
+                Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    val activeUpdateNotice = emergencyNotice?.takeIf {
+                        !cloudViewModel.isAdmin &&
+                            it.active &&
+                            it.latestVersionName.isNotBlank() &&
+                            it.latestVersionName != BuildConfig.VERSION_NAME
+                    }
+                    if (activeUpdateNotice != null) {
+                        UpdateAppTopBanner(notice = activeUpdateNotice)
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (activeDestination) {
                         AppDestination.BROWSER -> BrowserScreen(
                             activeProfile = activeProfile,
                             profiles = profiles,
                             currentTab = currentTab,
                             profileTabs = profileTabs,
                             bookmarks = bookmarks,
+                            history = history,
                             defaultUserAgent = browserViewModel.defaultUserAgent,
                             sessionNonce = sessionNonce,
                             pendingLoadUrl = pendingLoadUrl,
@@ -418,6 +490,7 @@ private fun VelaBrowserApp(
                             onSelectTab = browserViewModel::selectTab,
                             onCloseTab = browserViewModel::closeTab,
                             onToggleBookmark = browserViewModel::toggleBookmarkCurrentPage,
+                            onDeleteHistory = browserViewModel::deleteHistoryEntry,
                             onSwitchProfile = { browserViewModel.switchProfile(it, openBrowser = true) },
                             onNavigateDestination = browserViewModel::navigateTo
                         )
@@ -425,12 +498,17 @@ private fun VelaBrowserApp(
                         AppDestination.PROFILES -> ProfilesScreen(
                             profiles = profiles,
                             activeProfileId = activeProfile?.id,
+                            tabsByProfile = tabsByProfile,
+                            isSyncingTimezones = isSyncingTimezones,
+                            timezoneSyncProgress = timezoneSyncProgress,
                             onSwitchProfile = { browserViewModel.switchProfile(it, openBrowser = true) },
+                            onOpenNewTab = browserViewModel::openNewTabInProfile,
                             onSaveProfile = browserViewModel::saveProfile,
                             onDuplicateProfile = browserViewModel::duplicateProfile,
                             onDeleteProfile = browserViewModel::deleteProfile,
                             onBulkCreateProfiles = browserViewModel::bulkCreateProfiles,
-                            onBulkDeleteProfiles = browserViewModel::bulkDeleteProfiles
+                            onBulkDeleteProfiles = browserViewModel::bulkDeleteProfiles,
+                            onSyncTimezonesViaIp = browserViewModel::setTimezoneViaIpForProfiles
                         )
 
                         AppDestination.SHIELD -> ShieldScreen(
@@ -451,6 +529,7 @@ private fun VelaBrowserApp(
                             isAdmin = cloudViewModel.isAdmin,
                             allAccounts = cloudAccounts,
                             accessKeys = accessKeys,
+                            emergencyNotice = emergencyNotice,
                             isWorking = isWorking,
                             activeProfile = activeProfile,
                             bookmarks = bookmarks,
@@ -460,6 +539,8 @@ private fun VelaBrowserApp(
                             onAdminDeleteAccount = cloudViewModel::adminDeleteAccount,
                             onAdminGenerateKeys = cloudViewModel::adminGenerateKeys,
                             onAdminDeleteKey = cloudViewModel::adminDeleteKey,
+                            onAdminPublishNotice = cloudViewModel::adminPublishEmergencyNotice,
+                            onAdminClearNotice = cloudViewModel::adminClearEmergencyNotice,
                             onNotice = browserViewModel::showNotice,
                             onOpenUrl = browserViewModel::submitUrlOrQuery,
                             onDeleteBookmark = browserViewModel::deleteBookmark,
@@ -468,14 +549,15 @@ private fun VelaBrowserApp(
                         )
                     }
 
-                    if (isSwitchingProfile) {
-                        LinearProgressIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color.Transparent,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .align(Alignment.TopCenter)
-                        )
+                        if (isSwitchingProfile) {
+                            LinearProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter)
+                            )
+                        }
                     }
                 }
             }

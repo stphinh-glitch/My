@@ -65,7 +65,7 @@ fun BulkCreateProfilesSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var prefix by remember { mutableStateOf("Isolated") }
+    var prefix by remember { mutableStateOf("Profile") }
     var count by remember { mutableIntStateOf(3) }
     var uaMode by remember { mutableIntStateOf(1) } // 0 = Single Preset, 1 = Auto-Rotate Presets, 2 = Bulk List
     var uaPresetId by remember { mutableStateOf(UserAgentPreset.ANDROID_DEFAULT.id) }
@@ -174,7 +174,7 @@ fun BulkCreateProfilesSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Number of Profiles", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = "Between 2 and 20 isolated containers",
+                        text = "Between 2 and 20 separate profiles",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -344,7 +344,7 @@ fun BulkCreateProfilesSheet(
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.primary
                     )
-                    val cleanPrefix = prefix.trim().ifBlank { "Isolated" }
+                    val cleanPrefix = prefix.trim().ifBlank { "Profile" }
                     val previewRows = minOf(count, 4)
                     for (idx in 0 until previewRows) {
                         val uaLabel = when {
@@ -367,7 +367,7 @@ fun BulkCreateProfilesSheet(
                     }
                     if (count > 4) {
                         Text(
-                            text = "...and ${count - 4} more isolated profiles",
+                            text = "...and ${count - 4} more profiles",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -405,7 +405,7 @@ fun BulkCreateProfilesSheet(
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text("IP-Based Timezone", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = if (ipBasedTimezone) "ON: auto-detect timezone from IP when opened"
+                        text = if (ipBasedTimezone) "ON: tap \"Set Timezone via IP\" after creation to sync all profiles"
                         else "OFF: use Android system timezone",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

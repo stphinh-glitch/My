@@ -7,6 +7,8 @@ import com.example.data.cloud.AccessKeyRecord
 import com.example.data.cloud.CloudAccount
 import com.example.data.cloud.CloudAccountRepository
 import com.example.data.cloud.CloudAccountState
+import com.example.data.cloud.DeviceLockedException
+import com.example.data.cloud.EmergencyNotice
 import com.example.data.cloud.StatusExpiryFormatter
 import com.example.data.local.AccountSecurity
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -43,6 +45,16 @@ class CloudAccountViewModel(
 
     private val _actionError = MutableStateFlow<String?>(null)
     val actionError: StateFlow<String?> = _actionError.asStateFlow()
+
+    private val _deviceLockedMessage = MutableStateFlow<String?>(null)
+    val deviceLockedMessage: StateFlow<String?> = _deviceLockedMessage.asStateFlow()
+
+    val emergencyNotice: StateFlow<EmergencyNotice?> = repository.observeEmergencyNotice()
+        .catch { err ->
+            if (err is CancellationException) throw err
+            emit(null)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val myAccountState: StateFlow<CloudAccountState> = repository.observeMyAccount(uid)
         .map<CloudAccount?, CloudAccountState> { acct ->
@@ -107,8 +119,12 @@ class CloudAccountViewModel(
         viewModelScope.launch {
             _isBootstrapping.value = true
             _bootstrapError.value = null
+            _deviceLockedMessage.value = null
             repository.ensureAccountAndCheckDevice(deviceId)
                 .onFailure { err ->
+                    if (err is DeviceLockedException) {
+                        _deviceLockedMessage.value = err.message
+                    }
                     _bootstrapError.value = err.message ?: "Failed to verify device lock"
                 }
             _isBootstrapping.value = false
@@ -179,7 +195,7 @@ class CloudAccountViewModel(
             _isWorking.value = true
             repository.generateAccessKeysBatch(count)
                 .onSuccess { created ->
-                    _actionMessage.value = "Generated $created single-use keys in Firestore"
+                    _actionMessage.value = "Generated $created single-use keys"
                 }
                 .onFailure { err ->
                     _actionError.value = err.message ?: "Failed to generate keys"
@@ -194,6 +210,52 @@ class CloudAccountViewModel(
             repository.deleteAccessKey(code)
                 .onSuccess { _actionMessage.value = "Deleted key $code" }
                 .onFailure { err -> _actionError.value = err.message ?: "Failed to delete key" }
+        }
+    }
+
+    fun adminPublishEmergencyNotice(
+        active: Boolean,
+        blocking: Boolean,
+        title: String,
+        message: String,
+        actionLabel: String,
+        actionUrl: String,
+        minVersionCode: Long = 0L,
+        latestVersionName: String = ""
+    ) {
+        if (!isAdmin || _isWorking.value) return
+        viewModelScope.launch {
+            _isWorking.value = true
+            repository.adminPublishEmergencyNotice(
+                active = active,
+                blocking = blocking,
+                title = title,
+                message = message,
+                actionLabel = actionLabel,
+                actionUrl = actionUrl,
+                minVersionCode = minVersionCode,
+                latestVersionName = latestVersionName
+            ).onSuccess {
+                _actionMessage.value = when {
+                    minVersionCode > 0L -> "Force update rule live (min versionCode: $minVersionCode)!"
+                    active -> "Emergency notice sent live to all users!"
+                    else -> "Emergency notice saved (hidden)."
+                }
+            }.onFailure { err ->
+                _actionError.value = err.message ?: "Failed to publish notice"
+            }
+            _isWorking.value = false
+        }
+    }
+
+    fun adminClearEmergencyNotice() {
+        if (!isAdmin || _isWorking.value) return
+        viewModelScope.launch {
+            _isWorking.value = true
+            repository.adminClearEmergencyNotice()
+                .onSuccess { _actionMessage.value = "Emergency notice cleared." }
+                .onFailure { err -> _actionError.value = err.message ?: "Failed to clear notice" }
+            _isWorking.value = false
         }
     }
 

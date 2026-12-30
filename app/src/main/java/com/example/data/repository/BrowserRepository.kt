@@ -33,32 +33,34 @@ class BrowserRepository(private val dao: BrowserDao) {
         val now = System.currentTimeMillis()
         val personalId = dao.insertProfile(
             BrowserProfileEntity(
-                name = "Personal",
-                notes = "Everyday private browsing with tracker shield & HTTPS-only.",
+                name = "Profile 1",
+                notes = "Private browsing with separate cookies, history, and proxy.",
                 accentHex = 0xFF2DD4BF,
                 userAgentPresetId = "android_default",
-                homepageUrl = "https://duckduckgo.com",
+                homepageUrl = "https://whoer.net",
+                ephemeralSession = false,
                 lastUsedAt = now
             )
         )
         dao.insertProfile(
             BrowserProfileEntity(
-                name = "Work Research",
-                notes = "Desktop layout with separate cookies and history.",
+                name = "Profile 2",
+                notes = "Separate browsing session with independent cookies and history.",
                 accentHex = 0xFF38BDF8,
-                userAgentPresetId = "desktop_chrome",
-                homepageUrl = "https://en.wikipedia.org",
+                userAgentPresetId = "android_default",
+                homepageUrl = "https://whoer.net",
+                ephemeralSession = false,
                 lastUsedAt = now - 10_000L
             )
         )
         dao.insertProfile(
             BrowserProfileEntity(
-                name = "Ephemeral Sandbox",
-                notes = "Auto-wipes session cookies and cache when switching away.",
+                name = "Profile 3",
+                notes = "Separate browsing session with tracker shield and HTTPS-only.",
                 accentHex = 0xFFFB7185,
-                userAgentPresetId = "minimal_privacy",
-                homepageUrl = "https://duckduckgo.com",
-                ephemeralSession = true,
+                userAgentPresetId = "android_default",
+                homepageUrl = "https://whoer.net",
+                ephemeralSession = false,
                 sendDoNotTrack = true,
                 sendGpc = true,
                 blockThirdPartyCookies = true,
@@ -69,6 +71,9 @@ class BrowserRepository(private val dao: BrowserDao) {
             )
         )
 
+        dao.insertBookmark(
+            BookmarkEntity(profileId = personalId, title = "Whoer", url = "https://whoer.net")
+        )
         dao.insertBookmark(
             BookmarkEntity(profileId = personalId, title = "DuckDuckGo", url = "https://duckduckgo.com")
         )
@@ -101,6 +106,22 @@ class BrowserRepository(private val dao: BrowserDao) {
         dao.updateProfileIpMeta(profileId, timezone.trim(), ip.trim(), acceptLanguage.trim())
     }
 
+    suspend fun updateProfileTimezoneAndIp(
+        profileId: Long,
+        ipBasedTimezone: Boolean,
+        timezone: String,
+        ip: String,
+        acceptLanguage: String
+    ) {
+        dao.updateProfileTimezoneAndIp(
+            profileId = profileId,
+            ipBasedTimezone = ipBasedTimezone,
+            timezone = timezone.trim(),
+            ip = ip.trim(),
+            acceptLanguage = acceptLanguage.trim()
+        )
+    }
+
     suspend fun duplicateProfile(source: BrowserProfileEntity): Long {
         val copy = source.copy(
             id = 0,
@@ -130,7 +151,7 @@ class BrowserRepository(private val dao: BrowserDao) {
         ephemeralSession: Boolean
     ): Int {
         val safeCount = count.coerceIn(2, 20)
-        val cleanPrefix = prefix.trim().ifBlank { "Session" }
+        val cleanPrefix = prefix.trim().ifBlank { "Profile" }
         val accentHexes = listOf(0xFF2DD4BF, 0xFF38BDF8, 0xFF34D399, 0xFFF59E0B, 0xFFA78BFA, 0xFFFB7185)
         val rotatablePresets = UserAgentPreset.entries.filter { it != UserAgentPreset.CUSTOM }
         val baseTime = System.currentTimeMillis()
@@ -150,7 +171,7 @@ class BrowserRepository(private val dao: BrowserDao) {
                 BrowserProfileEntity(
                     name = "$cleanPrefix $number",
                     notes = buildString {
-                        append("Isolated bulk profile #$number")
+                        append("Profile #$number")
                         if (perProfileProxy.isNotEmpty()) append(" • 1 proxy assigned")
                         when {
                             perProfileUa.isNotEmpty() -> append(" • 1 custom UA assigned")
@@ -316,7 +337,7 @@ class BrowserRepository(private val dao: BrowserDao) {
             )
             dao.updateAccount(suspended)
             return AccountActionResult.Error(
-                "Account suspended: multiple device login detected. Contact Telegram: @Kune5987"
+                "Account suspended: multiple device login detected. Visit velabrowser.site.je"
             )
         }
 
@@ -325,10 +346,10 @@ class BrowserRepository(private val dao: BrowserDao) {
                 "Account is pending Admin approval."
             )
             AccountStatus.DECLINED -> AccountActionResult.Error(
-                "Account was declined by Admin. For access contact Telegram: @Kune5987"
+                "Account was declined by Admin. Visit velabrowser.site.je"
             )
             AccountStatus.SUSPENDED -> AccountActionResult.Error(
-                "Account suspended (${existing.suspensionReason.ifBlank { "Security lock" }}). Contact Telegram: @Kune5987"
+                "Account suspended (${existing.suspensionReason.ifBlank { "Security lock" }}). Visit velabrowser.site.je"
             )
             else -> {
                 val updated = existing.copy(

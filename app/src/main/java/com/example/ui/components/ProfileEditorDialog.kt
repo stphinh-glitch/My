@@ -92,7 +92,7 @@ fun ProfileEditorSheet(
     var customUa by remember(existingProfile) { mutableStateOf(existingProfile?.customUserAgent.orEmpty()) }
     var acceptLanguage by remember(existingProfile) { mutableStateOf(existingProfile?.acceptLanguage.orEmpty()) }
     var homepage by remember(existingProfile) {
-        mutableStateOf(existingProfile?.homepageUrl ?: "https://duckduckgo.com")
+        mutableStateOf(existingProfile?.homepageUrl ?: "https://whoer.net")
     }
     var proxyServer by remember(existingProfile) { mutableStateOf(existingProfile?.proxyServer.orEmpty()) }
 
@@ -137,6 +137,7 @@ fun ProfileEditorSheet(
         scope.launch {
             isDetectingTimezone = true
             timezoneDetectError = null
+            ipBasedTimezone = true
             val result = NetworkDiagnostics.fetchConnectionInfo(parsedProxy)
             result.fold(
                 onSuccess = { info ->
@@ -388,8 +389,16 @@ fun ProfileEditorSheet(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 } else {
-                                    Text("Detect")
+                                    Text("Set Timezone via IP", maxLines = 1)
                                 }
+                            }
+                        } else {
+                            OutlinedButton(
+                                enabled = !isDetectingTimezone,
+                                onClick = { detectTimezoneFromIp() },
+                                modifier = Modifier.testTag("detect_ip_timezone_button")
+                            ) {
+                                Text("Set Timezone via IP", maxLines = 1)
                             }
                         }
                     }
@@ -463,7 +472,7 @@ fun ProfileEditorSheet(
                 value = homepage,
                 onValueChange = { homepage = it },
                 label = { Text("Homepage URL") },
-                placeholder = { Text("https://duckduckgo.com") },
+                placeholder = { Text("https://whoer.net") },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -492,14 +501,14 @@ fun ProfileEditorSheet(
                             }
                             Text(
                                 text = "Parsed: ${parsedProxyPreview.proxyRuleUrl} • $authLabel" +
-                                    if (!proxySupported) " (WebView ProxyController unsupported)" else "",
+                                    if (!proxySupported) " (Proxy override unsupported on this device)" else "",
                                 color = VelaTeal
                             )
                         }
                         else -> {
                             Text(
                                 if (proxySupported) "Supports host:port:user:pass, user:pass:host:port, or host:port. Leave blank for direct."
-                                else "Note: This device's WebView does not support ProxyController override."
+                                else "Note: This device does not support per-app proxy override."
                             )
                         }
                     }
@@ -558,7 +567,7 @@ fun ProfileEditorSheet(
                             userAgentPresetId = uaPresetId,
                             customUserAgent = customUa.trim(),
                             acceptLanguage = acceptLanguage.trim(),
-                            homepageUrl = homepage.trim().ifBlank { "https://duckduckgo.com" },
+                            homepageUrl = homepage.trim().ifBlank { "https://whoer.net" },
                             proxyServer = ProxyParser.normalizeForStorage(proxyServer),
                             ipBasedTimezone = ipBasedTimezone,
                             resolvedTimezone = if (ipBasedTimezone) resolvedTimezone.trim() else "",

@@ -142,7 +142,7 @@ fun onGoogleSignInClicked(
             Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
             val msg = e.errorMessage?.toString().orEmpty()
             if (msg.contains("developer", ignoreCase = true) || msg.contains("28444") || msg.contains("10:")) {
-                onAuthError("Google Sign-In config error (SHA-1 mismatch): $msg")
+                onAuthError("Sign-in configuration error. Please contact support.")
             } else {
                 onAuthCancelled()
             }
@@ -163,12 +163,12 @@ fun onGoogleSignInClicked(
             val detail = e.errorMessage?.toString().orEmpty().ifBlank { e.localizedMessage.orEmpty() }
             Log.e("Auth", "GetCredentialException [${e.type}]: $detail", e)
             val hint = if (detail.contains("developer", ignoreCase = true) || detail.contains("28444") || detail.contains("10:")) {
-                " (APK signing SHA-1 does not match Firebase config.)"
+                " (App signature verification mismatch.)"
             } else ""
             onAuthError("Sign-in failed (${e.type}): ${detail.ifBlank { "Unknown credential error" }}$hint")
         } catch (e: FirebaseAuthException) {
             Log.e("Auth", "FirebaseAuthException [${e.errorCode}]: ${e.message}", e)
-            onAuthError("Firebase auth failed (${e.errorCode}): ${e.localizedMessage ?: "Check Firebase Google provider."}")
+            onAuthError("Sign-in failed (${e.errorCode}): ${e.localizedMessage ?: "Authentication error."}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

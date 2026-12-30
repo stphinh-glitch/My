@@ -89,8 +89,35 @@ data class AccessKeyRecord(
     val redeemedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class DeviceLockRecord(
+    @DocumentId val id: String = "",
+    val deviceId: String = "",
+    val boundUid: String = "",
+    val boundEmail: String = "",
+    val lockedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EmergencyNotice(
+    val active: Boolean = false,
+    val blocking: Boolean = false,
+    val title: String = "",
+    val message: String = "",
+    val actionLabel: String = "",
+    val actionUrl: String = "",
+    val minVersionCode: Long = 0L,
+    val latestVersionName: String = "",
+    val updatedByEmail: String = "",
+    val updatedAt: Timestamp? = null
+)
+
 sealed interface CloudAccountState {
     data object Loading : CloudAccountState
     data class Ready(val account: CloudAccount, val isAdmin: Boolean) : CloudAccountState
     data class Error(val message: String) : CloudAccountState
 }
+
+class DeviceLockedException(message: String) : IllegalStateException(message)

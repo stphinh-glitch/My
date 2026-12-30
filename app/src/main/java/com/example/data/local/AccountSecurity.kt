@@ -16,20 +16,22 @@ object AccountSecurity {
     @SuppressLint("HardwareIds")
     fun getDeviceId(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val cached = prefs.getString(KEY_DEVICE_ID, null)
-        if (!cached.isNullOrBlank()) return cached
-
         val androidId = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         }.getOrNull().orEmpty()
 
-        val deviceId = if (androidId.isNotBlank() && androidId != "9774d56d682e549c") {
-            "dev-${androidId.take(12).lowercase()}"
-        } else {
-            "dev-${UUID.randomUUID().toString().replace("-", "").take(12).lowercase()}"
+        if (androidId.isNotBlank() && androidId != "9774d56d682e549c") {
+            val deviceId = "dev-${androidId.take(12).lowercase()}"
+            prefs.edit().putString(KEY_DEVICE_ID, deviceId).apply()
+            return deviceId
         }
-        prefs.edit().putString(KEY_DEVICE_ID, deviceId).apply()
-        return deviceId
+
+        val cached = prefs.getString(KEY_DEVICE_ID, null)
+        if (!cached.isNullOrBlank()) return cached
+
+        val fallback = "dev-${UUID.randomUUID().toString().replace("-", "").take(12).lowercase()}"
+        prefs.edit().putString(KEY_DEVICE_ID, fallback).apply()
+        return fallback
     }
 
     fun getSavedAccountId(context: Context): Long {

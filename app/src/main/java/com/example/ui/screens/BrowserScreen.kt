@@ -1,11 +1,13 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.http.SslError
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.ViewGroup
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
@@ -38,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -51,6 +54,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LockOpen
@@ -61,6 +66,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -95,6 +101,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
@@ -110,6 +117,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.BrowserProfileEntity
+import com.example.data.local.HistoryEntryEntity
 import com.example.data.model.AppDestination
 import com.example.data.model.BrowserTab
 import com.example.data.model.ProfileAccent
@@ -127,6 +135,8 @@ import com.example.ui.theme.VelaObsidian
 import com.example.ui.theme.VelaRose
 import com.example.ui.theme.VelaTeal
 import java.io.ByteArrayInputStream
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,21 +146,23 @@ fun BrowserScreen(
     currentTab: BrowserTab?,
     profileTabs: List<BrowserTab>,
     bookmarks: List<BookmarkEntity>,
+    history: List<HistoryEntryEntity> = emptyList(),
     defaultUserAgent: String,
     sessionNonce: Long,
     pendingLoadUrl: String?,
     onConsumePendingLoad: () -> Unit,
     onAttachWebView: (WebView?) -> Unit,
     onSubmitUrl: (String) -> Unit,
-    onPageStarted: (String, Boolean, Boolean) -> Unit,
-    onPageProgress: (Int) -> Unit,
-    onPageFinished: (String, String, Boolean, Boolean) -> Unit,
-    onTrackerBlocked: (String, String, String) -> Unit,
+    onPageStarted: (String, Boolean, Boolean, Long?, String?) -> Unit,
+    onPageProgress: (Int, Long?, String?) -> Unit,
+    onPageFinished: (String, String, Boolean, Boolean, Long?, String?) -> Unit,
+    onTrackerBlocked: (String, String, String, Long?, String?) -> Unit,
     onGoHome: () -> Unit,
     onCreateNewTab: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onToggleBookmark: () -> Unit,
+    onDeleteHistory: (Long) -> Unit = {},
     onSwitchProfile: (Long) -> Unit,
     onNavigateDestination: (AppDestination) -> Unit
 ) {
@@ -161,6 +173,7 @@ fun BrowserScreen(
     }
     var isAddressFocused by remember { mutableStateOf(false) }
     var showTabsSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
     var showQuickSwitchSheet by remember { mutableStateOf(false) }
 
     val activeUrl = currentTab?.url.orEmpty()
@@ -417,15 +430,124 @@ fun BrowserScreen(
                 }
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Always-visible Per-Profile Tab Strip with 1-tap + New Tab
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(profileTabs, key = { it.id }) { tab ->
+                            val isSelected = tab.id == currentTab?.id
+                            val tabLabel = when {
+                                tab.title.isNotBlank() && tab.title != "New Tab" -> tab.title
+                                tab.url.isNotBlank() -> UrlSanitizer.extractHostDisplay(tab.url)
+                                else -> "New Tab"
+                            }
+                            Surface(
+                                onClick = { onSelectTab(tab.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) profileAccent.copy(alpha = 0.18f)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isSelected) profileAccent.copy(alpha = 0.65f)
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("tab_strip_item_${tab.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(
+                                        start = 10.dp,
+                                        end = if (profileTabs.size > 1) 4.dp else 10.dp,
+                                        top = 6.dp,
+                                        bottom = 6.dp
+                                    ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = tabLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.width(if (tabLabel.length > 14) 96.dp else androidx.compose.ui.unit.Dp.Unspecified)
+                                    )
+                                    if (profileTabs.size > 1) {
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onCloseTab(tab.id) }
+                                                .testTag("tab_strip_close_${tab.id}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.cd_close_tab),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onCreateNewTab,
+                        shape = RoundedCornerShape(10.dp),
+                        color = profileAccent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, profileAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("tab_strip_new_tab_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = stringResource(R.string.cd_new_tab),
+                                tint = profileAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Tab",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = profileAccent
+                            )
+                        }
+                    }
+                }
             }
         }
 
         // Main Browser Viewport or New Tab Dashboard
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            // Keep WebView mounted once created so navigation state & cookies persist smoothly
+            // Isolate WebView history per (profile, tab) so switching tabs never mixes Back stacks
             if (showWebContent) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    key(activeProfile?.id, sessionNonce, webRecreateNonce) {
+                    key(activeProfile?.id, currentTab?.id, sessionNonce, webRecreateNonce) {
+                        val ownerProfileId = activeProfile?.id
+                        val ownerTabId = currentTab?.id
                         ChromiumWebViewHost(
                             activeProfile = activeProfile,
                             defaultUserAgent = defaultUserAgent,
@@ -444,11 +566,17 @@ fun BrowserScreen(
                             },
                             onPageStarted = { url, canBack, canFwd ->
                                 webErrorMessage = null
-                                onPageStarted(url, canBack, canFwd)
+                                onPageStarted(url, canBack, canFwd, ownerProfileId, ownerTabId)
                             },
-                            onPageProgress = onPageProgress,
-                            onPageFinished = onPageFinished,
-                            onTrackerBlocked = onTrackerBlocked,
+                            onPageProgress = { progress ->
+                                onPageProgress(progress, ownerProfileId, ownerTabId)
+                            },
+                            onPageFinished = { url, title, canBack, canFwd ->
+                                onPageFinished(url, title, canBack, canFwd, ownerProfileId, ownerTabId)
+                            },
+                            onTrackerBlocked = { host, category, pageUrl ->
+                                onTrackerBlocked(host, category, pageUrl, ownerProfileId, ownerTabId)
+                            },
                             onLoadError = { message ->
                                 webErrorMessage = message
                             },
@@ -563,6 +691,16 @@ fun BrowserScreen(
                         )
                     }
                     IconButton(
+                        onClick = { showHistorySheet = true },
+                        modifier = Modifier.testTag("browser_history_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = stringResource(R.string.tab_history),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
                         onClick = { showTabsSheet = true },
                         modifier = Modifier.testTag("browser_tabs_button")
                     ) {
@@ -578,6 +716,111 @@ fun BrowserScreen(
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Per-Profile History Sheet
+    if (showHistorySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Outlined.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "${activeProfile?.name ?: "Profile"} History (${history.size})",
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    }
+                    IconButton(onClick = { showHistorySheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close history")
+                    }
+                }
+
+                if (history.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.empty_history_tip),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 18.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(history, key = { "browser_hist_${it.id}" }) { entry ->
+                            val timeLabel = remember(entry.visitedAt) {
+                                DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(entry.visitedAt))
+                            }
+                            Surface(
+                                onClick = {
+                                    showHistorySheet = false
+                                    onSubmitUrl(entry.url)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${UrlSanitizer.extractHostDisplay(entry.url)} • $timeLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteHistory(entry.id) },
+                                        modifier = Modifier.testTag("delete_browser_history_${entry.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Delete,
+                                            contentDescription = stringResource(R.string.cd_delete_item),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -722,7 +965,7 @@ fun BrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(Icons.Rounded.SwapHoriz, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Switch Isolated Profile", style = MaterialTheme.typography.titleLarge)
+                        Text("Switch Profile", style = MaterialTheme.typography.titleLarge)
                     }
                     TextButton(
                         onClick = {
@@ -817,7 +1060,7 @@ private fun ChromiumWebViewHost(
             val created = runCatching { WebView(context) }.getOrNull()
             if (created == null) {
                 mainHandler.post {
-                    latestOnLoadError("Android System WebView is unavailable or updating on this device.")
+                    latestOnLoadError("Browser engine is temporarily unavailable or updating on this device.")
                 }
                 return@AndroidView android.widget.FrameLayout(context)
             }
@@ -1164,17 +1407,6 @@ private fun NewTabDashboard(
         null
     }
 
-    val defaultQuickSites = remember {
-        listOf(
-            "DuckDuckGo" to "https://duckduckgo.com",
-            "Wikipedia" to "https://en.wikipedia.org",
-            "MDN Docs" to "https://developer.mozilla.org",
-            "EFF Privacy" to "https://www.eff.org",
-            "PrivacyTests" to "https://privacytests.org",
-            "BrowserLeaks" to "https://browserleaks.com"
-        )
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1382,99 +1614,6 @@ private fun NewTabDashboard(
                     icon = Icons.Rounded.Groups,
                     accent = accent,
                     modifier = Modifier.weight(1f).clickable { onOpenProfiles() }
-                )
-            }
-        }
-
-        // Quick Launch Sites / Bookmarks Grid
-        item {
-            Text(
-                text = stringResource(R.string.quick_launch_label),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-
-        item {
-            val tiles = remember(bookmarks) {
-                if (bookmarks.isNotEmpty()) {
-                    bookmarks.take(6).map { it.title to it.url }
-                } else {
-                    defaultQuickSites
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                tiles.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        pair.forEach { (title, url) ->
-                            QuickSiteTile(
-                                title = title,
-                                url = url,
-                                onClick = { onOpenUrl(url) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickSiteTile(
-    title: String,
-    url: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.testTag("quick_tile_${title.lowercase().replace(' ', '_')}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = title.firstOrNull()?.uppercase() ?: "W",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = UrlSanitizer.extractHostDisplay(url),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

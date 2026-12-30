@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -26,7 +28,9 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
@@ -35,9 +39,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.BrowserProfileEntity
+import com.example.data.model.BrowserTab
 import com.example.data.model.ProfileAccent
 import com.example.data.model.UserAgentPreset
 import com.example.ui.components.BulkCreateProfilesSheet
@@ -77,12 +84,17 @@ import com.example.ui.theme.VelaTeal
 fun ProfilesScreen(
     profiles: List<BrowserProfileEntity>,
     activeProfileId: Long?,
+    tabsByProfile: Map<Long, List<BrowserTab>>,
+    isSyncingTimezones: Boolean = false,
+    timezoneSyncProgress: String? = null,
     onSwitchProfile: (Long) -> Unit,
+    onOpenNewTab: (Long) -> Unit,
     onSaveProfile: (BrowserProfileEntity, Boolean) -> Unit,
     onDuplicateProfile: (BrowserProfileEntity) -> Unit,
     onDeleteProfile: (BrowserProfileEntity) -> Unit,
     onBulkCreateProfiles: (String, Int, String, Boolean, List<String>, String, List<String>, Boolean, Boolean) -> Unit,
-    onBulkDeleteProfiles: (Set<Long>) -> Unit
+    onBulkDeleteProfiles: (Set<Long>) -> Unit,
+    onSyncTimezonesViaIp: (Set<Long>?) -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var editorOpen by remember { mutableStateOf(false) }
@@ -162,7 +174,9 @@ fun ProfilesScreen(
                     }
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -173,7 +187,32 @@ fun ProfilesScreen(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Bulk Create")
+                                Text("Bulk Create", maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                enabled = !isSyncingTimezones && profiles.isNotEmpty(),
+                                onClick = { onSyncTimezonesViaIp(null) },
+                                modifier = Modifier.testTag("sync_all_timezones_button")
+                            ) {
+                                if (isSyncingTimezones) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        tint = VelaTeal,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isSyncingTimezones) "Syncing..." else "Set Timezone via IP",
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                             OutlinedButton(
                                 enabled = profiles.size > 1,
@@ -187,8 +226,40 @@ fun ProfilesScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Bulk Delete")
+                                Text("Bulk Select", maxLines = 1)
                             }
+                        }
+                    }
+                }
+            }
+
+            if (isSyncingTimezones && !timezoneSyncProgress.isNullOrBlank()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = VelaTeal.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, VelaTeal.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = VelaTeal,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = timezoneSyncProgress,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -202,30 +273,30 @@ fun ProfilesScreen(
                         border = BorderStroke(1.dp, VelaRose.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = exitSelection,
-                                    modifier = Modifier.testTag("cancel_bulk_select_button")
-                                ) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
-                                }
-                                Text(
-                                    text = "${selectedIds.size} selected",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = exitSelection,
+                                        modifier = Modifier.testTag("cancel_bulk_select_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                                    }
+                                    Text(
+                                        text = "${selectedIds.size} selected",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                                 TextButton(
                                     onClick = {
                                         val allFilteredIds = filtered.map { it.id }.toSet()
@@ -240,6 +311,26 @@ fun ProfilesScreen(
                                     Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text("All")
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    enabled = selectedIds.isNotEmpty() && !isSyncingTimezones,
+                                    onClick = {
+                                        val targetIds = selectedIds
+                                        exitSelection()
+                                        onSyncTimezonesViaIp(targetIds)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("bulk_sync_tz_button")
+                                ) {
+                                    Icon(Icons.Rounded.Public, contentDescription = null, tint = VelaTeal, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Set Timezone via IP", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Button(
                                     enabled = selectedIds.isNotEmpty(),
@@ -292,14 +383,19 @@ fun ProfilesScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { profile ->
+                    val tabCount = tabsByProfile[profile.id]?.size?.coerceAtLeast(1) ?: 1
                     ProfileCard(
                         profile = profile,
                         isActive = profile.id == activeProfileId,
+                        tabCount = tabCount,
                         canDelete = profiles.size > 1,
                         selectionMode = selectionMode,
                         isSelected = profile.id in selectedIds,
+                        isSyncingTimezones = isSyncingTimezones,
                         onToggleSelect = { toggleSelected(profile.id) },
                         onLaunch = { onSwitchProfile(profile.id) },
+                        onNewTab = { onOpenNewTab(profile.id) },
+                        onSyncTimezone = { onSyncTimezonesViaIp(setOf(profile.id)) },
                         onEdit = {
                             editingProfile = profile
                             editorOpen = true
@@ -344,7 +440,7 @@ fun ProfilesScreen(
             onDismissRequest = { confirmBulkDelete = false },
             title = { Text("Delete $removableCount selected profiles?") },
             text = {
-                Text("This permanently deletes the selected isolated sessions, along with their bookmarks, history, and cookies.$keepOneNotice")
+                Text("This permanently deletes the selected profiles, along with their bookmarks, history, and cookies.$keepOneNotice")
             },
             confirmButton = {
                 Button(
@@ -376,11 +472,15 @@ fun ProfilesScreen(
 private fun ProfileCard(
     profile: BrowserProfileEntity,
     isActive: Boolean,
+    tabCount: Int,
     canDelete: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
+    isSyncingTimezones: Boolean,
     onToggleSelect: () -> Unit,
     onLaunch: () -> Unit,
+    onNewTab: () -> Unit,
+    onSyncTimezone: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit
@@ -457,56 +557,91 @@ private fun ProfileCard(
                 }
 
                 if (!selectionMode) {
-                    Box {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier.testTag("profile_menu_${profile.id}")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Button(
+                            onClick = onLaunch,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = MaterialTheme.colorScheme.background
+                            ),
+                            modifier = Modifier.testTag("run_profile_${profile.id}")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.MoreVert,
-                                contentDescription = stringResource(R.string.cd_more_options)
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Text(
+                                text = "Run",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
                             )
                         }
-                        DropdownMenu(
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.edit_profile)) },
-                                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onEdit()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.duplicate_profile)) },
-                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDuplicate()
-                                }
-                            )
-                            if (canDelete) {
+                        Box {
+                            IconButton(
+                                onClick = { menuExpanded = true },
+                                modifier = Modifier.testTag("profile_menu_${profile.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = stringResource(R.string.cd_more_options)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false }
+                            ) {
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.delete_profile),
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Outlined.Delete,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
-                                    },
+                                    text = { Text(stringResource(R.string.edit_profile)) },
+                                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                                     onClick = {
                                         menuExpanded = false
-                                        onDelete()
+                                        onEdit()
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Set Timezone via IP") },
+                                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, tint = VelaTeal) },
+                                    enabled = !isSyncingTimezones,
+                                    onClick = {
+                                        menuExpanded = false
+                                        onSyncTimezone()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.duplicate_profile)) },
+                                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDuplicate()
+                                    }
+                                )
+                                if (canDelete) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.delete_profile),
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Outlined.Delete,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onDelete()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -547,6 +682,28 @@ private fun ProfileCard(
                         )
                         Text(
                             text = "${profile.activeShieldCount}/8 • ${profile.totalTrackersBlocked} blocked",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = if (tabCount == 1) "1 tab" else "$tabCount tabs",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -609,26 +766,38 @@ private fun ProfileCard(
                     ) {
                         Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Configure")
+                        Text("Configure", maxLines = 1)
                     }
-                    Button(
-                        onClick = onLaunch,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isActive) accent.copy(alpha = 0.2f) else accent,
-                            contentColor = if (isActive) accent else MaterialTheme.colorScheme.background
-                        ),
+                    OutlinedButton(
+                        onClick = onNewTab,
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("launch_profile_${profile.id}")
+                            .testTag("new_tab_profile_${profile.id}")
                     ) {
-                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isActive) "Open Browser" else "Switch & Open",
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New Tab", fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
+                }
+                FilledTonalButton(
+                    enabled = !isSyncingTimezones,
+                    onClick = onSyncTimezone,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sync_tz_profile_${profile.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = VelaTeal,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Set Timezone via IP",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
             }
         }
